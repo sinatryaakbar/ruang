@@ -1,4 +1,5 @@
 import type { OfficeStation } from './types.ts'
+import { officeStateBadge } from './office-state.ts'
 
 // Layout of the 3D office (world units ≈ metres, y up, +z towards the street).
 // Kept apart from the scene so it can be tested. The office adapts to the crew: there is one
@@ -16,6 +17,10 @@ import type { OfficeStation } from './types.ts'
 // Lantai 2 sits on the same footprint, FLOOR_HEIGHT up: a dorm bedroom (one bed per agent, above
 // the desks), a lesehan corner and a bathroom, reached by the stairs by the entrance, with a
 // ruko-style balcony over the front. Positions on lantai 2 have y = FLOOR_HEIGHT.
+//
+// Lantai 3 sits above that, FLOOR3_HEIGHT up: 'Ruang Worker', holding the overflow desks for
+// active child agents whose profiles have claimed their desks and the Selesai lounge for
+// completed children. Positions on lantai 3 have y = FLOOR3_HEIGHT.
 
 export type Vec3 = [number, number, number]
 
@@ -59,15 +64,27 @@ export const STALL_ROTATION = Math.PI / 2
 /** The flag stands at the front-right corner of the grounds, clear of the rooms in view. */
 export const FLAG: Vec3 = [16.4, 0, 2.6]
 
-/** Height of lantai 2's floor above the ground. */
+/** Height of lantai 2's floor above the ground, and of lantai 3's above that. */
 export const FLOOR_HEIGHT = 2.8
-export type Floor = 1 | 2
-export const floorOf = (position: Vec3 | number): Floor => ((typeof position === 'number' ? position : position[1]) > FLOOR_HEIGHT / 2 ? 2 : 1)
+export const FLOOR3_HEIGHT = FLOOR_HEIGHT * 2
+export type Floor = 1 | 2 | 3
+/** Camera height for a floor: switching floors lifts the view one FLOOR_HEIGHT per storey. */
+export const floorElevation = (floor: Floor): number => FLOOR_HEIGHT * (floor - 1)
+export const floorOf = (position: Vec3 | number): Floor => {
+  const y = typeof position === 'number' ? position : position[1]
+  if (y > FLOOR_HEIGHT + FLOOR_HEIGHT / 2) return 3
+  return y > FLOOR_HEIGHT / 2 ? 2 : 1
+}
 /** Straight stairs by the entrance, rising towards -x: lantai 1 at lowX, lantai 2 at highX. */
 export const STAIRS = { z: 3.45, width: 0.9, lowX: 4.7, highX: 1.8 }
+/** Second flight in the same stairwell: from the lantai-2 landing back up to lantai 3. */
+export const STAIRS_L3 = { lowX: STAIRS.highX, highX: STAIRS.lowX }
 /** Where agents step on and off the stairs on each floor. */
-const STAIRS_FOOT: [number, number] = [5.2, STAIRS.z]
-const STAIRS_HEAD: [number, number] = [1.3, STAIRS.z]
+const LANDINGS: Record<Floor, [number, number]> = { 1: [5.2, STAIRS.z], 2: [1.3, STAIRS.z], 3: [5.2, STAIRS.z] }
+const FLIGHTS: { from: Floor; to: Floor; lowX: number; highX: number }[] = [
+  { from: 1, to: 2, lowX: STAIRS.lowX, highX: STAIRS.highX },
+  { from: 2, to: 3, lowX: STAIRS_L3.lowX, highX: STAIRS_L3.highX },
+]
 /** Balcony over the front of the building, and the sliding door onto it. */
 export const BALCONY = { minZ: 4.2, maxZ: 6.6 }
 export const BALCONY_DOOR = { fromX: 6.2, toX: 7.4 }
@@ -85,18 +102,30 @@ const DESK_RIGHT_X = -2
 const DESK_PITCH = 2.6
 const DESK_ROWS_Z = [-3.5, -1]
 const MIN_DESK_COLUMNS = 3
-/** Active child desks get their own overflow bay right of the game room, on that wing's depth band
- * and clear of the Selesai courtyard (which starts at z = 1.4). Columns grow to the right so a
- * child keeps its desk while more children start working. */
-const CHILD_BAY_FIRST_X = 17.2
-const CHILD_BAY_PITCH_X = 2.2
-const CHILD_BAY_ROWS_Z = [0, -2.6, -5.2]
-const CHILD_BAY_MIN_X = 16.1
-const CHILD_BAY_MIN_Z = -6.4
-const CHILD_BAY_MAX_Z = 0.6
-/** The stock building (up to six agents) and the scene width the camera is framed for. */
+/** Lantai 3 plate: a fixed open floor above the house. It only grows to the left when many
+ * workers overflow the profile desks and the lounge needs more columns. */
+export const WORKER_FLOOR = { minX: -11.5, maxX: 12.5, minZ: -6.4, maxZ: 6.4 }
+/** Overflow desks on lantai 3: four rows that grow to the left, one per active child without a free profile desk. */
+const WORKER_DESK_RIGHT_X = 4
+const WORKER_DESK_PITCH_X = 2.15
+const WORKER_DESK_ROWS_Z = [-5, -2.75, -0.5, 1.75]
+const WORKER_AISLE_Z = 2.55
+/** Selesai lounge on lantai 3: floor cushions in rows across the lounge rug, left of the stairwell. */
+const WORKER_LOUNGE_ROWS_Z = [3.15, 4.25, 5.35]
+const WORKER_LOUNGE_COLUMNS = 10
+const WORKER_LOUNGE_LEFT_X = -10.6
+const WORKER_LOUNGE_PITCH_X = 1.1
+/** Lantai 3 Selesai lounge rug bounds. Completed children's cushions fill it in rows, spread left
+ * to right so even a few completed workers sit across the rug rather than bunched at one edge. */
+export const WORKER_LOUNGE = { minX: -11.2, maxX: 0.6, minZ: 2.65, maxZ: 6.1 }
+/** Lantai 3 wall signs: the floor name is drawn 'WORKER' with 'RUANG' beneath so the whole name
+ * fits the sign board without clipping, and 'SELESAI' hangs over the middle of the lounge. */
+export const WORKER_SIGNS = { title: 'WORKER', subtitle: 'RUANG', lounge: 'SELESAI', titleX: 0.6, loungeX: (WORKER_LOUNGE.minX + WORKER_LOUNGE.maxX) / 2, y: 2.08 }
+/** The stock building (up to six agents), the scene width the camera is framed for and the right
+ * edge of the grounds it keeps in view (game room wing and the yard beside it). */
 const BASE_MIN_X = -9.5
 const BASE_SCENE_WIDTH = 28.7
+const BASE_SCENE_MAX_X = 16.5
 const CAMERA_OFFSET_BASE: Vec3 = [-3.9, 15.2, 18.8]
 
 /**
@@ -110,12 +139,19 @@ export interface OfficeLayout {
   deskCount: number
   building: { minX: number; maxX: number; minZ: number; maxZ: number }
   desks: Vec3[]
-  /** Desks for active child agents, in a separate overflow bay outside the profile desk columns. */
+  /** Desks active child agents hot-desk: free profile desks on lantai 1, then overflow desks on
+   * lantai 3, one entry per active child in seat order. */
   childDesks: Vec3[]
-  /** Where active child characters sit (on the bay chairs in front of their desks). */
+  /** Where active child characters sit, on the chair in front of their assigned desk. */
   childWorkSpots: Vec3[]
-  /** Footprint of the child work bay: right of the game room, clear of Selesai and the sidewalk. */
-  childBay: { minX: number; maxX: number; minZ: number; maxZ: number }
+  /** Lantai 3 'Ruang Worker': the plate for overflow desks and the completed children's lounge. */
+  workerFloor: { minX: number; maxX: number; minZ: number; maxZ: number }
+  /** Overflow desks for active children past the free profile desks, on lantai 3 (y = FLOOR3_HEIGHT). */
+  workerDesks: Vec3[]
+  /** Where overflow children sit, on the chairs in front of their floor-3 desks. */
+  workerWorkSpots: Vec3[]
+  /** Selesai lounge seats on lantai 3, one per completed child, in seat order. */
+  workerLoungeSeats: Placement[]
   /** One bed per agent on lantai 2 (y = FLOOR_HEIGHT). */
   beds: Vec3[]
   /** Walking line up the gang (alley) along the left outside wall, between the wall and the carts. */
@@ -124,8 +160,6 @@ export interface OfficeLayout {
   baksoCart: Vec3
   kopiBike: Vec3
   gangCenterX: number
-  /** Outdoor-style, separately marked completion area for children retained for 24h. */
-  completionArea: { minX: number; maxX: number; minZ: number; maxZ: number }
   /** Meeting room in the front of the workspace: a long table (x1..x2) with a TV on a stand at its left end and a whiteboard at its right. */
   meetingRoom: { minX: number; maxX: number; minZ: number; maxZ: number; table: { x1: number; x2: number; z: number }; tv: Vec3; whiteboard: Vec3; seats: Placement[] }
   camera: { target: Vec3; offset: Vec3 }
@@ -143,6 +177,28 @@ function stallSpot(stall: Vec3, x: number, z: number, facing: number, seated = f
   const cos = Math.cos(STALL_ROTATION)
   const sin = Math.sin(STALL_ROTATION)
   return spot(stall[0] + x * cos + z * sin, stall[2] - x * sin + z * cos, facing + STALL_ROTATION, seated)
+}
+
+/** The n-th overflow desk on lantai 3: columns right to left, four rows each, so an active child
+ * keeps its desk while more overflow children start working. */
+function workerDeskAt(index: number): Vec3 {
+  const row = index % WORKER_DESK_ROWS_Z.length
+  const column = Math.floor(index / WORKER_DESK_ROWS_Z.length)
+  return [WORKER_DESK_RIGHT_X - column * WORKER_DESK_PITCH_X, FLOOR3_HEIGHT, WORKER_DESK_ROWS_Z[row]]
+}
+
+/** The n-th Selesai lounge seat on lantai 3: floor cushions spread across the lounge rug in
+ * rows (left to right, back row first), with columns extending left beyond the rug if needed. */
+function workerLoungeSeat(index: number): Placement {
+  const rows = WORKER_LOUNGE_ROWS_Z.length
+  if (index < WORKER_LOUNGE_COLUMNS * rows) {
+    const row = Math.floor(index / WORKER_LOUNGE_COLUMNS)
+    const column = index % WORKER_LOUNGE_COLUMNS
+    return { position: [WORKER_LOUNGE_LEFT_X + column * WORKER_LOUNGE_PITCH_X, FLOOR3_HEIGHT, WORKER_LOUNGE_ROWS_Z[row]], facing: row % 2 === 0 ? 0 : Math.PI, seated: false, pose: 'floor' }
+  }
+  const extra = index - WORKER_LOUNGE_COLUMNS * rows
+  const row = extra % rows
+  return { position: [WORKER_LOUNGE_LEFT_X - WORKER_LOUNGE_PITCH_X * (Math.floor(extra / rows) + 1), FLOOR3_HEIGHT, WORKER_LOUNGE_ROWS_Z[row]], facing: row % 2 === 0 ? 0 : Math.PI, seated: false, pose: 'floor' }
 }
 
 /**
@@ -172,43 +228,70 @@ function idleStops(building: OfficeLayout['building'], baksoCart: Vec3, kopiBike
   ]
 }
 
-export interface CourtyardRect { minX: number; maxX: number; minZ: number; maxZ: number }
-export interface CompletionSegments {
-  floors: CourtyardRect[]
-  curbs: CourtyardRect[]
-  sign: CourtyardRect & { x: number; z: number; width: number; depth: number }
-}
-
-/**
- * Selesai courtyard geometry, split around the flagpole so the pole's base is never floored,
- * curbed, or signed. Up to nine completed children keep one compact pad `[10.2, 15.6]`; more
- * than nine add a second pad starting at `17.0`, leaving `[15.6, 17.0]` clear around
- * `FLAG = [16.4, 0, 2.6]` (pedestal radius 0.35). The sign always sits on the primary pad.
- */
-export function completionSegments(area: OfficeLayout['completionArea']): CompletionSegments {
-  const PRIMARY_MAX_X = 15.6
-  const SECONDARY_MIN_X = 17.0
-  const SIGN = { x: (10.2 + PRIMARY_MAX_X) / 2, width: 3.2, depth: 0.62, z: area.minZ + 0.22 }
-  const floors: CourtyardRect[] = [{ minX: area.minX, maxX: Math.min(PRIMARY_MAX_X, area.maxX), minZ: area.minZ, maxZ: area.maxZ }]
-  if (area.maxX > PRIMARY_MAX_X) floors.push({ minX: SECONDARY_MIN_X, maxX: area.maxX, minZ: area.minZ, maxZ: area.maxZ })
-  const curbs: CourtyardRect[] = floors.map((floor) => ({ minX: floor.minX, maxX: floor.maxX, minZ: floor.minZ, maxZ: floor.minZ }))
-  const sign = { minX: SIGN.x - SIGN.width / 2, maxX: SIGN.x + SIGN.width / 2, minZ: SIGN.z - SIGN.depth / 2, maxZ: SIGN.z + SIGN.depth / 2, ...SIGN }
-  return { floors, curbs, sign }
-}
-
 /**
  * Trees dotted around the grounds as `[x, z, size]`; the three in the gang follow the building.
- * Kept out of the office's pads: the Selesai courtyard and the child work bay.
  */
 export function trees(layout: Pick<OfficeLayout, 'building'>): [number, number, number][] {
   const shift = layout.building.minX + 9.5
   return [[-12.8 + shift, -7.4, 1.3], [13.5, -7.2, 1.2], [-14.8 + shift, 2.6, 1.1], [18.6, 4.8, 1.3], [-10.5 + shift, 7.5, 1], [12, 8, 1.1], [-2, -8.5, 1.2], [6, -8, 1.1]]
 }
 
+/**
+ * Badge text and tone for a 3D station tag. Completed outcomes are capitalised ('completed' ->
+ * 'Completed') and wear the amber completed tone, which stays readable on the dark completed tag
+ * in either theme.
+ */
+export function stationBadge(station: OfficeStation): { label: string; tone: 'good' | 'muted' | 'unknown' } {
+  const badge = officeStateBadge(station.state)
+  if (station.state !== 'Completed') return badge
+  const status = station.privacy === 'locked' ? 'Completed' : (station.completionStatus ?? 'Completed')
+  return { label: status.charAt(0).toUpperCase() + status.slice(1), tone: 'unknown' }
+}
+
+/**
+ * Profile desk seats whose profile is sitting (or standing) at its own desk, so a child cannot
+ * hot-desk there. Idle profiles are in the lounge (or bed, in sleep mode) and Collaborating ones
+ * at the meeting table, so both leave their desk free.
+ */
+export function occupiedProfileDesks(stations: OfficeStation[]): number[] {
+  return stations
+    .filter((station) => station.stationType !== 'child' && station.state !== 'Idle' && station.state !== 'Collaborating')
+    .map((station) => station.seat)
+    .sort((a, b) => a - b)
+}
+
+/**
+ * Hot-desking for active child agents, in `[per child seat]` desk seats (a profile desk on
+ * lantai 1) or 0 when the child works at an overflow desk on lantai 3.
+ * - A child keeps its desk while its profile leaves it free.
+ * - A child whose desk its profile claimed is evicted to lantai 3, never to another profile desk.
+ * - Children new to the floor fill the free profile desks in stable order (desk index, then
+ *   child order); anyone left over overflows to lantai 3.
+ */
+export function assignChildDesks(deskCount: number, childCount: number, occupiedDeskSeats: number[], previousDeskSeats: number[] = []): number[] {
+  const occupied = new Set(occupiedDeskSeats)
+  const assigned = Array.from({ length: childCount }, () => 0)
+  const taken = new Set<number>()
+  for (let index = 0; index < childCount; index += 1) {
+    const desk = previousDeskSeats[index] ?? 0
+    if (desk >= 1 && desk <= deskCount && !occupied.has(desk) && !taken.has(desk)) {
+      assigned[index] = desk
+      taken.add(desk)
+    }
+  }
+  const free = Array.from({ length: deskCount }, (_, index) => index + 1).filter((seat) => !occupied.has(seat) && !taken.has(seat))
+  for (let index = previousDeskSeats.length; index < childCount; index += 1) {
+    if (free.length === 0) break
+    assigned[index] = free.shift()!
+  }
+  return assigned
+}
+
 /** The office for a given number of agents: one desk each, and a building wide enough for them. */
-export function createLayout(agentCount: number, childCount = 0, completedCount = 0): OfficeLayout {
+export function createLayout(agentCount: number, childCount = 0, completedCount = 0, occupiedDeskSeats: number[] = [], childDeskSeats: number[] = []): OfficeLayout {
   const deskCount = Math.max(1, agentCount)
   const extraWorkSlots = Math.max(0, Math.floor(childCount))
+  const completedSlots = Math.max(0, Math.floor(completedCount))
   // Only the profile crew shapes the building: adding or finishing child workers never widens the
   // desk columns, so profile desks, beds, the meeting room and the camera stay put.
   const columns = Math.max(MIN_DESK_COLUMNS, Math.ceil(deskCount / DESK_ROWS_Z.length))
@@ -218,41 +301,51 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
     const column = row === 0 ? index : index - columns
     return [DESK_RIGHT_X - column * DESK_PITCH, 0, DESK_ROWS_Z[row]]
   })
-  // Children work from their own bay, column by column (front row first), so an active child keeps
-  // its desk while more children start working.
-  const childColumns = Math.max(1, Math.ceil(extraWorkSlots / CHILD_BAY_ROWS_Z.length))
-  const childBay = { minX: CHILD_BAY_MIN_X, maxX: CHILD_BAY_FIRST_X + (childColumns - 1) * CHILD_BAY_PITCH_X + 1.15, minZ: CHILD_BAY_MIN_Z, maxZ: CHILD_BAY_MAX_Z }
-  const childDesks: Vec3[] = Array.from({ length: extraWorkSlots }, (_, index) => [
-    CHILD_BAY_FIRST_X + Math.floor(index / CHILD_BAY_ROWS_Z.length) * CHILD_BAY_PITCH_X,
-    0,
-    CHILD_BAY_ROWS_Z[index % CHILD_BAY_ROWS_Z.length],
-  ])
+  // Active children hot-desk the profile desks their profiles leave free; only those left over
+  // work at overflow desks on lantai 3.
+  const assignments = childDeskSeats.length === extraWorkSlots ? childDeskSeats : assignChildDesks(deskCount, extraWorkSlots, occupiedDeskSeats, childDeskSeats)
+  const childDesks: Vec3[] = []
+  const childWorkSpots: Vec3[] = []
+  let overflowCount = 0
+  for (const deskSeat of assignments) {
+    if (deskSeat >= 1 && deskSeat <= deskCount) {
+      const [x, , z] = desks[deskSeat - 1]
+      childDesks.push([x, 0, z])
+      childWorkSpots.push([x, 0, z - 0.75])
+    } else {
+      const [x, , z] = workerDeskAt(overflowCount)
+      overflowCount += 1
+      childDesks.push([x, FLOOR3_HEIGHT, z])
+      childWorkSpots.push([x, FLOOR3_HEIGHT, z - 0.75])
+    }
+  }
+  const workerDesks: Vec3[] = Array.from({ length: overflowCount }, (_, index) => workerDeskAt(index))
+  const workerWorkSpots: Vec3[] = workerDesks.map(([x, , z]): Vec3 => [x, FLOOR3_HEIGHT, z - 0.75])
+  const workerLoungeSeats: Placement[] = Array.from({ length: completedSlots }, (_, index) => workerLoungeSeat(index))
   const minX = DESK_RIGHT_X - (columns - 1) * DESK_PITCH - 2.3
   const shift = minX - BASE_MIN_X
   const building = { minX, maxX: 9.5, minZ: -5.2, maxZ: 4.2 }
   const beds: Vec3[] = desks.map(([x], index) => [x, FLOOR_HEIGHT, BED_ROWS_Z[index < columns ? 0 : 1]])
-  const childWorkSpots: Vec3[] = childDesks.map(([x, , z]) => [x, 0, z - 0.75])
   const baksoCart: Vec3 = [-11.9 + shift, 0, -2.3]
   const kopiBike: Vec3 = [-11.9 + shift, 0, 1.6]
   const sceneMinX = minX - 3.7
-  // Place Selesai outside the right front yard, clear of the sidewalk (z = 4.6..9.6), road (z >= 9.6),
-  // entrance path (x = 4.9..6.7), and flag pole (x = 16.4, z = 2.6; base radius = 0.35).
-  // When more than 9 completed children are retained, place extra columns starting past the
-  // flag pole (x >= 17.6) while keeping clear of the sidewalk (maxZ = 4.4) and game room (minZ = 1.4 > GAME_ROOM.maxZ = 0.6).
-  const completedSlots = Math.max(0, Math.floor(completedCount))
-  const completionColumns = Math.max(3, Math.ceil(completedSlots / 3))
-  const completionMaxX = completionColumns > 3 ? 18.4 + (completionColumns - 4) * 1.6 : 15.6
-  const completionArea = { minX: 10.2, maxX: completionMaxX, minZ: 1.4, maxZ: 4.4 }
-  const sceneMaxX = Math.max(GAME_ROOM.maxX, completionArea.maxX + 0.9)
+  // The camera is framed for the profile building and the game room only, so child counts and
+  // desk assignments never move it. Lantai 3 only grows left when overflow desks or lounge seats
+  // need more columns.
+  const sceneMaxX = Math.max(GAME_ROOM.maxX, BASE_SCENE_MAX_X)
   const scale = (sceneMaxX - sceneMinX) / BASE_SCENE_WIDTH
+  const workerFloor = {
+    ...WORKER_FLOOR,
+    minX: Math.min(WORKER_FLOOR.minX, ...workerDesks.map(([x]) => x - 1.45), ...workerLoungeSeats.map(({ position: [x] }) => x - 0.85)),
+  }
   return {
-    deskCount, building, desks, childDesks, childWorkSpots, childBay, beds, baksoCart, kopiBike,
+    deskCount, building, desks, childDesks, childWorkSpots, workerFloor, workerDesks, workerWorkSpots, workerLoungeSeats,
+    beds, baksoCart, kopiBike,
     sideLaneX: -10.15 + shift,
     gangCenterX: -11.4 + shift,
-    completionArea,
     camera: { target: [(sceneMinX + sceneMaxX) / 2 - 0.15, 0.6, 0.2], offset: CAMERA_OFFSET_BASE.map((value) => value * scale) as Vec3 },
-    // Panning follows the child bay and Selesai so both stay reachable without moving the profile view.
-    pan: { minX: sceneMinX - 0.3, maxX: Math.max(17, completionArea.maxX + 1.4, extraWorkSlots > 0 ? childBay.maxX + 1.4 : 0), minZ: -7, maxZ: 11 },
+    // Panning reaches lantai 3 when the worker plate grows, without moving the profile view.
+    pan: { minX: Math.min(sceneMinX - 0.3, workerFloor.minX - 0.4), maxX: Math.max(17, workerFloor.maxX + 0.4), minZ: -7, maxZ: 11 },
     idleStops: idleStops(building, baksoCart, kopiBike, beds),
     meetingRoom: meetingRoom(building, deskCount),
   }
@@ -299,21 +392,15 @@ export function meetingSeat(index: number, layout: OfficeLayout = DEFAULT_LAYOUT
 export function placementFor(station: OfficeStation, layout: OfficeLayout = DEFAULT_LAYOUT, meetingIndex = 0): Placement {
   const seat = Math.max(station.seat, 1) - 1
   if (station.stationType === 'child' && station.room === 'Workspace') {
-    const spots = layout.childWorkSpots.length > 0 ? layout.childWorkSpots : layout.desks
-    const [x, y, z] = spots[seat % spots.length]
-    return { position: [x, y, z], facing: 0, seated: station.state === 'Working' }
+    // Free profile desks first, then the lantai-3 overflow desks.
+    const spot = layout.childWorkSpots[seat]
+    if (spot) return { position: [spot[0], spot[1], spot[2]], facing: 0, seated: station.state === 'Working' }
+    const [x, , z] = workerDeskAt(seat)
+    return { position: [x, FLOOR3_HEIGHT, z - 0.75], facing: 0, seated: station.state === 'Working' }
   }
   if (station.room === 'Selesai') {
-    const rows = 3
-    const column = Math.floor(seat / rows)
-    const row = seat % rows
-    const spanX = layout.completionArea.maxX - layout.completionArea.minX
-    const spanZ = layout.completionArea.maxZ - layout.completionArea.minZ
-    // Skip column 3 (x = 15.9) where the flag pole stands at [16.4, 0, 2.6], resuming at x = 17.6.
-    const columnX = column < 3 ? layout.completionArea.minX + 0.9 + column * 1.6 : 17.6 + (column - 3) * 1.6
-    const x = Math.min(columnX, layout.completionArea.minX + spanX - 0.8)
-    const z = Math.min(layout.completionArea.minZ + 1.0 + row * 0.9, layout.completionArea.minZ + spanZ - 0.4)
-    return { position: [x, 0, z], facing: Math.PI, seated: false, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
+    const { position, facing, pose } = workerLoungeSeat(seat)
+    return { position, facing, pose, seated: false, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
   }
   if (station.room === 'Lounge') {
     const [x, y, z] = LOUNGE_SEATS[seat % LOUNGE_SEATS.length]
@@ -381,26 +468,75 @@ function upperRoute(from: [number, number], to: [number, number], layout: Office
   return [from, ...toAisle(from), ...toAisle(to).reverse(), to]
 }
 
+/** Waypoints on lantai 3: along the aisle between the overflow desks and the lounge, and up or
+ * down the gap between desk columns to reach a chair. */
+function workerRoute(from: [number, number], to: [number, number]): [number, number][] {
+  const gapX = (x: number) => {
+    const column = Math.round((WORKER_DESK_RIGHT_X - x) / WORKER_DESK_PITCH_X)
+    return WORKER_DESK_RIGHT_X - column * WORKER_DESK_PITCH_X - WORKER_DESK_PITCH_X / 2
+  }
+  const toAisle = ([x, z]: [number, number]): [number, number][] => z > WORKER_AISLE_Z + 0.05 ? [[x, WORKER_AISLE_Z]]
+    : z < WORKER_AISLE_Z - 0.05 ? [[gapX(x), z], [gapX(x), WORKER_AISLE_Z]] : []
+  return [from, ...toAisle(from), ...toAisle(to).reverse(), to]
+}
+
+const floorRoute = (floor: Floor, from: [number, number], to: [number, number], layout: OfficeLayout): [number, number][] =>
+  floor === 1 ? groundRoute(from, to, layout) : floor === 2 ? upperRoute(from, to, layout) : workerRoute(from, to)
+
 /**
- * Waypoints between any two spots, on either floor (y is the floor height). Changing floors goes
- * by the stairs: along the floor to the foot (or head) of the stairs, up (or down) them, and on.
+ * Waypoints between any two spots, on any floor (y is the floor height). Changing floors goes by
+ * the stairs: along the floor to the foot (or head) of the flight, up (or down) it, and on. The
+ * two flights share one stairwell, so lantai 1 to lantai 3 climbs both in turn.
  */
 export function walkPath3(from: Vec3, to: Vec3, layout: OfficeLayout = DEFAULT_LAYOUT): Vec3[] {
   const flat = ([x, , z]: Vec3): [number, number] => [x, z]
-  const at = (y: number) => ([x, z]: [number, number]): Vec3 => [x, y, z]
   const fromFloor = floorOf(from)
   const toFloor = floorOf(to)
-  const route = (floor: Floor, a: [number, number], b: [number, number]) => Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.3 ? [b]
-    : simplify(a, floor === 1 ? groundRoute(a, b, layout) : upperRoute(a, b, layout), b)
-  if (fromFloor === toFloor) return route(fromFloor, flat(from), flat(to)).map(at(fromFloor === 1 ? 0 : FLOOR_HEIGHT)).map((point, index, all) => index === all.length - 1 ? to : point)
-  const stairs: Vec3[] = [[STAIRS.lowX, 0, STAIRS.z], [STAIRS.highX, FLOOR_HEIGHT, STAIRS.z]]
-  const up = fromFloor === 1
-  return [
-    ...route(fromFloor, flat(from), up ? STAIRS_FOOT : STAIRS_HEAD).map(at(up ? 0 : FLOOR_HEIGHT)),
-    ...(up ? stairs : [...stairs].reverse()),
-    ...route(toFloor, up ? STAIRS_HEAD : STAIRS_FOOT, flat(to)).map(at(up ? FLOOR_HEIGHT : 0)).slice(0, -1),
-    to,
-  ]
+  const route = (floor: Floor, a: [number, number], b: [number, number]): [number, number][] => {
+    const distance = Math.hypot(b[0] - a[0], b[1] - a[1])
+    if (distance < 0.05) return []
+    return distance < 0.3 ? [b] : simplify(a, floorRoute(floor, a, b, layout), b)
+  }
+  const onFloor = (floor: Floor, waypoints: [number, number][]): Vec3[] => waypoints.map(([x, z]) => [x, floorElevation(floor), z])
+  if (fromFloor === toFloor) {
+    const waypoints = route(fromFloor, flat(from), flat(to))
+    const points = onFloor(fromFloor, waypoints.length > 0 ? waypoints : [flat(to)])
+    return points.map((point, index) => index === points.length - 1 ? to : point)
+  }
+  const points: Vec3[] = [from]
+  let floor = fromFloor
+  let current = flat(from)
+  while (floor !== toFloor) {
+    const up = floor < toFloor
+    const flight = up ? FLIGHTS[floor - 1] : FLIGHTS[floor - 2]
+    points.push(...onFloor(floor, route(floor, current, LANDINGS[floor])))
+    if (up) {
+      points.push([flight.lowX, floorElevation(flight.from), STAIRS.z], [flight.highX, floorElevation(flight.to), STAIRS.z])
+      floor = flight.to
+    } else {
+      points.push([flight.highX, floorElevation(flight.to), STAIRS.z], [flight.lowX, floorElevation(flight.from), STAIRS.z])
+      floor = flight.from
+    }
+    current = LANDINGS[floor]
+  }
+  points.push(...onFloor(floor, route(floor, current, flat(to))))
+  const result = dedupePoints(points)
+  const last = result[result.length - 1]
+  if (last && last !== to && samePoint(last, to)) result[result.length - 1] = to
+  else if (last !== to) result.push(to)
+  return result
+}
+
+const samePoint = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.001
+
+/** Drops waypoints that repeat the one before them (a landing shared by two flights, for instance). */
+function dedupePoints(points: Vec3[]): Vec3[] {
+  const result: Vec3[] = []
+  for (const point of points) {
+    const last = result[result.length - 1]
+    if (!last || !samePoint(point, last)) result.push(point)
+  }
+  return result
 }
 
 function simplify(from: [number, number], route: [number, number][], to: [number, number]): [number, number][] {

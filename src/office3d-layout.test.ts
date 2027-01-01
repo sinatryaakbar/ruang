@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AISLE_Z, BUILDING, DESKS, ENTRANCE_X, FLAG, GAME_DOOR, GAME_LANE_Z, GAME_ROOM, IDLE_ROUTE, IDLE_STOPS, IDLE_STOP_MS, LOUNGE_LANE_X, LOUNGE_SEATS, MEETING_DOOR_X, MEETING_ROOM_MIN_Z, PAN_BOUNDS, completionSegments, controlsKey, createLayout, idlePlan, meetingSeat, SIDE_LANE_X, SIDEWALK_Z, clampTarget, idleStop, placementFor, walkPath, walkPath3, FLOOR_HEIGHT, STAIRS, BALCONY, floorOf, trees, type Vec3 } from './office3d-layout.ts'
+import { AISLE_Z, assignChildDesks, BUILDING, DESKS, ENTRANCE_X, GAME_DOOR, GAME_LANE_Z, GAME_ROOM, IDLE_ROUTE, IDLE_STOPS, IDLE_STOP_MS, LOUNGE_LANE_X, LOUNGE_SEATS, MEETING_DOOR_X, MEETING_ROOM_MIN_Z, PAN_BOUNDS, WORKER_LOUNGE, WORKER_SIGNS, controlsKey, createLayout, idlePlan, meetingSeat, occupiedProfileDesks, SIDE_LANE_X, SIDEWALK_Z, clampTarget, idleStop, placementFor, stationBadge, walkPath, walkPath3, FLOOR_HEIGHT, FLOOR3_HEIGHT, STAIRS, STAIRS_L3, BALCONY, floorOf, floorElevation, trees, type Vec3 } from './office3d-layout.ts'
 import type { OfficeStation } from './types.ts'
 
 const station = (overrides: Partial<OfficeStation>): OfficeStation => ({
@@ -13,78 +13,166 @@ describe('3D office placement', () => {
     expect(createLayout(5).deskCount).toBe(5)
   })
 
-  it('assigns active children separate workspace positions and completed children to Selesai clear of sidewalk/road', () => {
-    const activeLayout = createLayout(1, 3)
-    expect(placementFor(station({ stationType: 'child', seat: 3, state: 'Working', roomPosition: 'child-desk' }), activeLayout)).toMatchObject({ position: activeLayout.childWorkSpots[2], seated: true })
-    const completed = placementFor(station({ stationType: 'child', seat: 2, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), activeLayout)
-    expect(completed.position[0]).toBeGreaterThanOrEqual(activeLayout.completionArea.minX)
-    expect(completed.position[0]).toBeLessThanOrEqual(activeLayout.completionArea.maxX)
-    expect(completed.position[2]).toBeGreaterThanOrEqual(activeLayout.completionArea.minZ)
-    expect(completed.position[2]).toBeLessThanOrEqual(activeLayout.completionArea.maxZ)
-    expect(completed.position[2]).toBeLessThan(4.6)
+  it('counts only profiles at their desk as occupied: Idle, Collaborating and sleepers leave it free', () => {
+    const stations = [
+      station({ id: 'p1', seat: 1, state: 'Working' }),
+      station({ id: 'p2', seat: 2, state: 'Idle', room: 'Lounge', roomPosition: 'lounge-seat-2' }),
+      station({ id: 'p3', seat: 3, state: 'Collaborating', roomPosition: 'meeting-area' }),
+      station({ id: 'p4', seat: 4, state: 'Offline', roomPosition: 'offline-station' }),
+      station({ id: 'p5', seat: 5, state: 'Unknown', roomPosition: 'neutral-presence' }),
+      station({ id: 'p6', seat: 6, state: 'Reviewing', roomPosition: 'review-desk' }),
+      station({ id: 'child', seat: 1, state: 'Working', stationType: 'child', roomPosition: 'child-desk' }),
+    ]
+    expect(occupiedProfileDesks(stations)).toEqual([1, 4, 5, 6])
   })
 
-  it('places two completed children in distinct slots', () => {
-    const first = placementFor(station({ stationType: 'child', seat: 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }))
-    const second = placementFor(station({ stationType: 'child', seat: 2, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }))
-    expect(first.position).not.toEqual(second.position)
-    expect(first.position[0]).toBeGreaterThan(9.5)
-    expect(second.position[0]).toBeGreaterThan(9.5)
+  it('hot-desks active children at free profile desks in stable desk order', () => {
+    const occupied = [1, 4, 5, 6]
+    const layout = createLayout(6, 2, 0, occupied)
+    const first = placementFor(station({ stationType: 'child', seat: 1, state: 'Working', roomPosition: 'child-desk' }), layout)
+    const second = placementFor(station({ stationType: 'child', seat: 2, state: 'Working', roomPosition: 'child-desk' }), layout)
+    expect(first).toMatchObject({ position: layout.childWorkSpots[0], seated: true })
+    expect(second).toMatchObject({ position: layout.childWorkSpots[1], seated: true })
+    expect(floorOf(first.position)).toBe(1)
+    expect(floorOf(second.position)).toBe(1)
+    expect(layout.childDesks[0]).toEqual(layout.desks[1])
+    expect(layout.childDesks[1]).toEqual(layout.desks[2])
+    expect(first.position).toEqual([layout.desks[1][0], 0, layout.desks[1][2] - 0.75])
+    expect(second.position).toEqual([layout.desks[2][0], 0, layout.desks[2][2] - 0.75])
   })
 
-  it('retains the parent desk and gives concurrent children distinct workspace slots', () => {
-    const profile = station({ id: 'default', stationType: 'profile', seat: 1 })
-    const childA = station({ id: 'child:deleg_abcd1234:0', stationType: 'child', seat: 1, state: 'Working', roomPosition: 'child-desk' })
-    const childB = station({ id: 'child:deleg_d4c3b2a1:0', stationType: 'child', seat: 2, state: 'Working', roomPosition: 'child-desk' })
-    const layout = createLayout(1, 2)
-    const parentPosition = placementFor(profile, layout).position
-    const childPositionA = placementFor(childA, layout).position
-    const childPositionB = placementFor(childB, layout).position
-    expect(childPositionA).not.toEqual(parentPosition)
-    expect(childPositionB).not.toEqual(parentPosition)
-    expect(childPositionA).not.toEqual(childPositionB)
-    expect(layout.deskCount).toBe(1)
-    expect(layout.childDesks).toHaveLength(2)
-    for (const [cx, , cz] of layout.childDesks) {
-      expect(layout.desks.some(([dx, , dz]) => dx === cx && dz === cz)).toBe(false)
-      // The child bay is its own yard right of the building, not a row of profile desks.
-      expect(cx).toBeGreaterThan(layout.childBay.minX)
-      expect(cx).toBeLessThanOrEqual(layout.childBay.maxX)
-      expect(cz).toBeGreaterThanOrEqual(layout.childBay.minZ)
-      expect(cz).toBeLessThanOrEqual(layout.childBay.maxZ)
-      expect(cx).toBeGreaterThan(layout.building.minX + 1)
-      expect(cx).toBeGreaterThan(layout.building.maxX)
-      expect(cz).toBeLessThan(layout.building.maxZ)
-      expect(cz).toBeLessThan(SIDEWALK_Z)
+  it('sends active children beyond the free profile desks to floor-3 desks in stable order', () => {
+    const layout = createLayout(3, 4, 0, [1])
+    const placed = Array.from({ length: 4 }, (_, index) => placementFor(station({ id: `child:${index}`, stationType: 'child', seat: index + 1, state: 'Working', roomPosition: 'child-desk' }), layout))
+    expect(new Set(placed.map((item) => item.position.join(','))).size).toBe(4)
+    expect(placed.map((item) => floorOf(item.position))).toEqual([1, 1, 3, 3])
+    expect(layout.workerDesks).toHaveLength(2)
+    expect(layout.workerWorkSpots).toHaveLength(2)
+    expect(placed[2].position).toEqual(layout.workerWorkSpots[0])
+    expect(placed[3].position).toEqual(layout.workerWorkSpots[1])
+    for (const [x, y, z] of layout.workerDesks) expect(floorOf([x, y, z])).toBe(3)
+    for (let index = 0; index < 2; index += 1) expect(layout.workerWorkSpots[index]).toEqual([layout.workerDesks[index][0], FLOOR3_HEIGHT, layout.workerDesks[index][2] - 0.75])
+    // All overflow sits inside the floor-3 plate and is reachable by panning.
+    for (const [x, , z] of [...layout.workerDesks, ...layout.workerWorkSpots]) {
+      expect(x).toBeGreaterThanOrEqual(layout.workerFloor.minX)
+      expect(x).toBeLessThanOrEqual(layout.workerFloor.maxX)
+      expect(z).toBeGreaterThanOrEqual(layout.workerFloor.minZ)
+      expect(z).toBeLessThanOrEqual(layout.workerFloor.maxZ)
+      expect(x).toBeGreaterThanOrEqual(layout.pan.minX)
+      expect(x).toBeLessThanOrEqual(layout.pan.maxX)
+      expect(z).toBeGreaterThanOrEqual(layout.pan.minZ)
+      expect(z).toBeLessThanOrEqual(layout.pan.maxZ)
     }
   })
 
-  it('13a decouples profile desks, beds, meeting room, building, and camera from child counts', () => {
+  it('evicts the worker upstairs by the stairs the moment its profile returns to that desk', () => {
+    // Three profiles, all away from their desks: the first two children hot-desk desks 1 and 2.
+    const first = assignChildDesks(3, 2, [])
+    expect(first).toEqual([1, 2])
+    const before = createLayout(3, 2, 0, [], first)
+    const beforeSpot = placementFor(station({ stationType: 'child', seat: 1, state: 'Working', roomPosition: 'child-desk' }), before).position
+    expect(floorOf(beforeSpot)).toBe(1)
+    expect(beforeSpot).toEqual([before.desks[0][0], 0, before.desks[0][2] - 0.75])
+    // Profile 1 returns to desk 1. Its worker is evicted straight upstairs, even though desk 3 is
+    // free, and the worker already on desk 2 stays where it is.
+    const assigned = assignChildDesks(3, 2, [1], first)
+    expect(assigned).toEqual([0, 2])
+    const after = createLayout(3, 2, 0, [1], assigned)
+    const evicted = placementFor(station({ stationType: 'child', seat: 1, state: 'Working', roomPosition: 'child-desk' }), after)
+    expect(floorOf(evicted.position)).toBe(3)
+    expect(evicted.position).toEqual(after.workerWorkSpots[0])
+    expect(after.workerDesks).toHaveLength(1)
+    const staying = placementFor(station({ stationType: 'child', seat: 2, state: 'Working', roomPosition: 'child-desk' }), after)
+    expect(staying.position).toEqual([after.desks[1][0], 0, after.desks[1][2] - 0.75])
+    // Walking from the old desk to the new one climbs both flights of the stairwell.
+    const walk = walkPath3(beforeSpot, evicted.position, after)
+    expect(walk.at(-1)).toBe(evicted.position)
+    expect(walk.some(([x, y]) => x === STAIRS.lowX && y === 0)).toBe(true)
+    expect(walk.some(([x, y]) => x === STAIRS.highX && y === FLOOR_HEIGHT)).toBe(true)
+    expect(walk.some(([x, y]) => x === STAIRS_L3.highX && y === FLOOR3_HEIGHT)).toBe(true)
+    // A child that starts later takes a free profile desk; the evicted worker stays upstairs.
+    expect(assignChildDesks(3, 3, [1], assigned)).toEqual([0, 2, 3])
+  })
+
+  it('keeps the floor-1 profile desks unchanged and adds no child bay or courtyard', () => {
+    const base = createLayout(4, 0, 0)
+    for (const occupied of [[], [1], [1, 2, 3], [2, 4]] as number[][]) {
+      for (const active of [0, 2, 4, 6, 24]) {
+        for (const completed of [0, 9, 25]) {
+          const layout = createLayout(4, active, completed, occupied)
+          expect(layout.deskCount).toBe(4)
+          expect(layout.desks).toEqual(base.desks)
+          expect('childBay' in layout).toBe(false)
+          expect('completionArea' in layout).toBe(false)
+          const floor1Desks = layout.childDesks.filter(([, y]) => y === 0)
+          for (const [cx, , cz] of floor1Desks) {
+            const index = layout.desks.findIndex(([dx, , dz]) => dx === cx && dz === cz)
+            expect(index).toBeGreaterThanOrEqual(0)
+            expect(occupied).not.toContain(index + 1)
+          }
+          for (const [sx, sy, sz] of layout.childWorkSpots.filter(([, y]) => y === 0)) {
+            expect(sy).toBe(0)
+            expect(layout.desks.some(([dx, , dz]) => dx === sx && Math.abs(dz - 0.75 - sz) < 1e-9)).toBe(true)
+          }
+          for (const [dx, dy, dz] of layout.childDesks.filter(([, y]) => y !== 0)) expect(floorOf([dx, dy, dz])).toBe(3)
+        }
+      }
+    }
+  })
+
+  it('gives every completed child its own floor-3 lounge seat whatever the active children do', () => {
+    for (const occupied of [[], [1, 2], [3]] as number[][]) {
+      for (const activeCount of [0, 6, 24]) {
+        for (const completedCount of [1, 2, 9, 14, 16, 24, 30]) {
+          const layout = createLayout(3, activeCount, completedCount, occupied)
+          const positions = Array.from({ length: completedCount }, (_, index) =>
+            placementFor(station({ id: `child:done:${completedCount}:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout).position,
+          )
+          expect(new Set(positions.map((pos) => pos.join(','))).size).toBe(completedCount)
+          const activePositions = Array.from({ length: activeCount }, (_, index) => placementFor(station({ id: `child:active:${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout).position)
+          for (const [x, y, z] of positions) {
+            expect(y).toBe(FLOOR3_HEIGHT)
+            expect(floorOf([x, y, z])).toBe(3)
+            expect(x).toBeGreaterThanOrEqual(layout.workerFloor.minX)
+            expect(x).toBeLessThanOrEqual(layout.workerFloor.maxX)
+            expect(z).toBeGreaterThanOrEqual(layout.workerFloor.minZ)
+            expect(z).toBeLessThanOrEqual(layout.workerFloor.maxZ)
+            expect(activePositions.some((position) => position[0] === x && position[2] === z)).toBe(false)
+          }
+        }
+      }
+    }
+  })
+
+  it('13a decouples profile desks, beds, meeting room, building, camera and grounds from child counts', () => {
     for (const profileCount of [0, 1, 4, 6]) {
       const baseline = createLayout(profileCount, 0, 0)
       expect(baseline.deskCount).toBe(Math.max(1, profileCount))
       expect(baseline.desks).toHaveLength(Math.max(1, profileCount))
       for (const completedCount of [0, 25]) {
-        // The same crew with no active children is the reference for this completed count.
         const reference = createLayout(profileCount, 0, completedCount)
         expect(reference.deskCount).toBe(baseline.deskCount)
         expect(reference.desks).toEqual(baseline.desks)
         expect(reference.beds).toEqual(baseline.beds)
         expect(reference.meetingRoom).toEqual(baseline.meetingRoom)
         expect(reference.building).toEqual(baseline.building)
-        for (const childCount of [1, 4, 12, 24]) {
-          const layout = createLayout(profileCount, childCount, completedCount)
-          expect(layout.deskCount).toBe(reference.deskCount)
-          expect(layout.desks).toEqual(reference.desks)
-          expect(layout.beds).toEqual(reference.beds)
-          expect(layout.meetingRoom).toEqual(reference.meetingRoom)
-          expect(layout.building).toEqual(reference.building)
-          expect(layout.sideLaneX).toBe(reference.sideLaneX)
-          expect(layout.gangCenterX).toBe(reference.gangCenterX)
-          expect(layout.baksoCart).toEqual(reference.baksoCart)
-          expect(layout.kopiBike).toEqual(reference.kopiBike)
-          expect(layout.camera).toEqual(reference.camera)
-          expect(layout.idleStops).toEqual(reference.idleStops)
+        expect(reference.camera).toEqual(baseline.camera)
+        for (const occupied of [[], [1], [profileCount]] as number[][]) {
+          for (const childCount of [1, 4, 12, 13, 24, 30]) {
+            const layout = createLayout(profileCount, childCount, completedCount, occupied)
+            expect(layout.deskCount).toBe(reference.deskCount)
+            expect(layout.desks).toEqual(reference.desks)
+            expect(layout.beds).toEqual(reference.beds)
+            expect(layout.meetingRoom).toEqual(reference.meetingRoom)
+            expect(layout.building).toEqual(reference.building)
+            expect(layout.sideLaneX).toBe(reference.sideLaneX)
+            expect(layout.gangCenterX).toBe(reference.gangCenterX)
+            expect(layout.baksoCart).toEqual(reference.baksoCart)
+            expect(layout.kopiBike).toEqual(reference.kopiBike)
+            expect(layout.camera).toEqual(reference.camera)
+            expect(layout.idleStops).toEqual(reference.idleStops)
+            expect(trees(layout)).toEqual(trees(reference))
+          }
         }
       }
     }
@@ -93,149 +181,55 @@ describe('3D office placement', () => {
     expect(zero.desks).toHaveLength(1)
   })
 
-  it('13b places active child desks and seats in their own overflow bay clear of Selesai and scenery, with pan reaching it', () => {
-    const overlaps = (a: { minX: number; maxX: number; minZ: number; maxZ: number }, b: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
-      a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ
-    for (const profileCount of [0, 1, 4, 6]) {
-      for (const completedCount of [0, 25]) {
-        for (const childCount of [1, 4, 12, 24]) {
-          const layout = createLayout(profileCount, childCount, completedCount)
-          const bay = layout.childBay
-          expect(layout.childDesks).toHaveLength(childCount)
-          expect(layout.childWorkSpots).toHaveLength(childCount)
-          expect(new Set(layout.childDesks.map((desk) => desk.join(','))).size).toBe(childCount)
-          expect(new Set(layout.childWorkSpots.map((spot) => spot.join(','))).size).toBe(childCount)
-          // One packed bay of its own, right of the game room and clear of Selesai, the sidewalk, the building and the trees.
-          expect(bay.minX).toBeGreaterThan(GAME_ROOM.maxX)
-          expect(bay.maxZ).toBeLessThan(layout.completionArea.minZ)
-          expect(bay.maxZ).toBeLessThan(4.6)
-          expect(overlaps(bay, layout.completionArea)).toBe(false)
-          expect(overlaps(bay, GAME_ROOM)).toBe(false)
-          expect(overlaps(bay, layout.building)).toBe(false)
-          for (const [tx, tz, size] of trees(layout)) {
-            expect(tx + size / 2 < bay.minX || tx - size / 2 > bay.maxX || tz + size / 2 < bay.minZ || tz - size / 2 > bay.maxZ).toBe(true)
+  it('13b keeps every active and completed worker on a unique seat for 1..24+ children', () => {
+    for (const profileCount of [1, 4, 6]) {
+      for (const occupied of [[], [1], [1, 2, 3, 4, 5, 6].slice(0, profileCount)]) {
+        for (const childCount of [1, 2, 11, 12, 13, 24, 25, 30]) {
+          const layout = createLayout(profileCount, childCount, 24, occupied)
+          const active = Array.from({ length: childCount }, (_, index) => placementFor(station({ id: `child:active:${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
+          const done = Array.from({ length: 24 }, (_, index) => placementFor(station({ id: `child:done:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout))
+          expect(new Set(active.map((item) => item.position.join(','))).size).toBe(childCount)
+          expect(new Set(done.map((item) => item.position.join(','))).size).toBe(24)
+          const all = [...active, ...done]
+          expect(new Set(all.map((item) => item.position.join(','))).size).toBe(childCount + 24)
+          const freeDesks = profileCount - occupied.length
+          for (const [index, item] of active.entries()) {
+            expect(item.seated).toBe(true)
+            expect(floorOf(item.position)).toBe(index < freeDesks ? 1 : 3)
           }
-          for (const [cx, , cz] of layout.childDesks) {
-            // The whole desk footprint (1.9 x 0.95) fits inside the bay.
-            expect(cx - 0.95).toBeGreaterThanOrEqual(bay.minX)
-            expect(cx + 0.95).toBeLessThanOrEqual(bay.maxX)
-            expect(cz - 0.475).toBeGreaterThanOrEqual(bay.minZ)
-            expect(cz + 0.475).toBeLessThanOrEqual(bay.maxZ)
-            expect(Math.hypot(cx - FLAG[0], cz - FLAG[2])).toBeGreaterThan(1.0)
-            for (const [dx, , dz] of layout.desks) expect(Math.hypot(cx - dx, cz - dz)).toBeGreaterThan(2.6)
-            for (const bed of layout.beds) expect(Math.hypot(cx - bed[0], cz - bed[2])).toBeGreaterThan(2.6)
-            for (const seat of layout.meetingRoom.seats) expect(Math.hypot(cx - seat.position[0], cz - seat.position[2])).toBeGreaterThan(2.6)
-            for (const [ox, , oz] of layout.childDesks) if (ox !== cx || oz !== cz) expect(Math.hypot(cx - ox, cz - oz)).toBeGreaterThan(1.9)
-          }
-          for (const [sx, , sz] of layout.childWorkSpots) {
-            // Each seat sits on the chair in front of its own desk, inside the bay and off the profile desks.
-            expect(layout.childDesks.some(([cx, , cz]) => Math.abs(cx - sx) < 1e-9 && Math.abs(cz - (sz + 0.75)) < 1e-9)).toBe(true)
-            expect(sx).toBeGreaterThanOrEqual(bay.minX)
-            expect(sx).toBeLessThanOrEqual(bay.maxX)
-            expect(sz).toBeGreaterThanOrEqual(bay.minZ)
-            expect(sz).toBeLessThanOrEqual(bay.maxZ)
-            expect(layout.desks.some(([dx, , dz]) => Math.hypot(dx - sx, dz - sz) < 1.0)).toBe(false)
-          }
-          // The camera target can pan across every desk and seat in the bay.
-          for (const [x, , z] of [...layout.childDesks, ...layout.childWorkSpots]) {
-            expect(x).toBeGreaterThanOrEqual(layout.pan.minX)
-            expect(x).toBeLessThanOrEqual(layout.pan.maxX)
-            expect(z).toBeGreaterThanOrEqual(layout.pan.minZ)
-            expect(z).toBeLessThanOrEqual(layout.pan.maxZ)
-          }
-          // Active children take the bay seats, one each, seated.
-          const placed = Array.from({ length: childCount }, (_, index) => placementFor(station({ id: `child:active:${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
-          expect(new Set(placed.map((item) => item.position.join(','))).size).toBe(childCount)
-          for (const item of placed) expect(item.seated).toBe(true)
+          for (const item of done) expect(floorOf(item.position)).toBe(3)
+          expect(layout.workerDesks).toHaveLength(Math.max(0, childCount - freeDesks))
         }
       }
     }
   })
 
-  it('13c keeps the orbit controls and their initial framing stable when only child counts change', () => {
+  it('13c keeps the orbit controls, framing and camera stable when child counts or desk assignments change', () => {
     const base = createLayout(2, 0, 0)
-    for (const layout of [createLayout(2, 24, 0), createLayout(2, 0, 25), createLayout(2, 24, 25)]) {
+    for (const layout of [
+      createLayout(2, 24, 0),
+      createLayout(2, 0, 25),
+      createLayout(2, 24, 25),
+      createLayout(2, 30, 30),
+      createLayout(2, 24, 25, [1, 2]),
+      createLayout(2, 24, 25, [2], [1, 0]),
+      createLayout(2, 24, 25, [1], [0, 2]),
+    ]) {
       expect(controlsKey(layout)).toBe(controlsKey(base))
+      expect(layout.camera).toEqual(base.camera)
+      expect(layout.pan.minZ).toBe(base.pan.minZ)
+      expect(layout.pan.maxZ).toBe(base.pan.maxZ)
+      expect(layout.desks).toEqual(base.desks)
     }
-    // A different profile crew (or the 0-profile floor of one desk) is the only thing that remounts them.
+    // Only a different profile crew (or the 0-profile floor of one desk) changes the controls.
     expect(controlsKey(createLayout(3, 0, 0))).not.toBe(controlsKey(base))
     expect(controlsKey(createLayout(0, 0, 0))).toBe(controlsKey(createLayout(1, 0, 0)))
-  })
-
-  it('assigns unique positions within safe completionArea for >=14 completed children without overlapping flag pole, sidewalk, or road', () => {
-    for (const completedCount of [14, 16]) {
-      const layout = createLayout(1, 0, completedCount)
-      const positions = Array.from({ length: completedCount }, (_, index) =>
-        placementFor(station({ id: `child:done:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout).position,
-      )
-      expect(new Set(positions.map((pos) => pos.join(','))).size).toBe(completedCount)
-      for (const [x, , z] of positions) {
-        expect(x).toBeGreaterThanOrEqual(layout.completionArea.minX)
-        expect(x).toBeLessThanOrEqual(layout.completionArea.maxX)
-        expect(z).toBeGreaterThanOrEqual(layout.completionArea.minZ)
-        expect(z).toBeLessThanOrEqual(layout.completionArea.maxZ)
-        expect(z).toBeGreaterThan(GAME_ROOM.maxZ)
-        expect(z).toBeLessThan(4.6)
-        expect(Math.hypot(x - FLAG[0], z - FLAG[2])).toBeGreaterThanOrEqual(1.0)
-      }
-      expect(layout.pan.maxX).toBeGreaterThan(layout.completionArea.maxX)
-      expect(Math.hypot(...layout.camera.offset)).toBeGreaterThan(Math.hypot(...createLayout(1, 0, 0).camera.offset))
-    }
-  })
-
-  it('splits Selesai courtyard floor, curb, and sign around the flagpole gap for >9 completed children while keeping <=9 compact', () => {
-    const flagMinX = FLAG[0] - 0.35
-    const flagMaxX = FLAG[0] + 0.35
-    const flagMinZ = FLAG[2] - 0.35
-    const flagMaxZ = FLAG[2] + 0.35
-    const overlaps = (a: { minX: number; maxX: number; minZ: number; maxZ: number }, b: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
-      a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ
-
-    for (const completedCount of [9, 10, 14, 25]) {
-      const layout = createLayout(1, 0, completedCount)
-      const segments = completionSegments(layout.completionArea)
-      const positions = Array.from({ length: completedCount }, (_, index) =>
-        placementFor(station({ id: `child:done:${completedCount}:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout).position,
-      )
-      expect(new Set(positions.map((pos) => pos.join(','))).size).toBe(completedCount)
-
-      for (const [x, , z] of positions) {
-        expect(z).toBeGreaterThan(GAME_ROOM.maxZ)
-        expect(z).toBeLessThan(4.6)
-        expect(Math.hypot(x - FLAG[0], z - FLAG[2])).toBeGreaterThanOrEqual(1.0)
-        expect(segments.floors.some((floor) => x >= floor.minX && x <= floor.maxX && z >= floor.minZ && z <= floor.maxZ)).toBe(true)
-      }
-
-      if (completedCount <= 9) {
-        expect(segments.floors).toEqual([{ minX: 10.2, maxX: 15.6, minZ: 1.4, maxZ: 4.4 }])
-        expect(segments.curbs).toHaveLength(1)
-        expect(segments.curbs[0]).toMatchObject({ minX: 10.2, maxX: 15.6 })
-      } else {
-        expect(segments.floors).toEqual([
-          { minX: 10.2, maxX: 15.6, minZ: 1.4, maxZ: 4.4 },
-          { minX: 17.0, maxX: layout.completionArea.maxX, minZ: 1.4, maxZ: 4.4 },
-        ])
-        expect(segments.curbs).toHaveLength(2)
-        expect(segments.curbs[0]).toMatchObject({ minX: 10.2, maxX: 15.6 })
-        expect(segments.curbs[1]).toMatchObject({ minX: 17.0, maxX: layout.completionArea.maxX })
-      }
-
-      expect(segments.sign.x).toBeCloseTo(12.9, 5)
-      expect(segments.sign.width).toBe(3.2)
-      expect(segments.sign.minX).toBeGreaterThanOrEqual(10.2)
-      expect(segments.sign.maxX).toBeLessThanOrEqual(15.6)
-
-      const flagBase = { minX: flagMinX, maxX: flagMaxX, minZ: flagMinZ, maxZ: flagMaxZ }
-      const flagGap = { minX: 15.6, maxX: 17.0, minZ: layout.completionArea.minZ, maxZ: layout.completionArea.maxZ }
-      for (const rect of [...segments.floors, ...segments.curbs, segments.sign]) {
-        expect(overlaps(rect, flagBase)).toBe(false)
-        expect(overlaps(rect, flagGap)).toBe(false)
-      }
-      expect(layout.pan.maxX).toBeGreaterThan(layout.completionArea.maxX)
-    }
+    // Framing rises one FLOOR_HEIGHT per floor, on floor switches only.
+    expect(floorElevation(1)).toBe(0)
+    expect(floorElevation(2)).toBe(FLOOR_HEIGHT)
+    expect(floorElevation(3)).toBe(FLOOR3_HEIGHT)
   })
 })
-
 
 describe('3D office movement', () => {
   it('puts working agents at their own desk, seated', () => {
@@ -442,6 +436,128 @@ describe('lantai 2', () => {
         expect(plan.get(seat)!.placement.pose).toBe('lie')
       }
       expect(new Set(seats.map((seat) => plan.get(seat)!.placement.position.join(','))).size).toBe(6)
+    }
+  })
+})
+
+describe('lantai 3 Ruang Worker', () => {
+  it('sits two floors above the ground and maps floor heights', () => {
+    expect(FLOOR3_HEIGHT).toBe(FLOOR_HEIGHT * 2)
+    expect(floorOf([0, 0, 0])).toBe(1)
+    expect(floorOf([0, FLOOR_HEIGHT, 0])).toBe(2)
+    expect(floorOf([0, FLOOR3_HEIGHT, 0])).toBe(3)
+  })
+
+  it('climbs both flights through the stairwell to reach a displaced desk and the Selesai lounge', () => {
+    const layout = createLayout(1, 2, 2, [1])
+    const desk: Vec3 = [-4.6, 0, -2.75]
+    const workerDesk = layout.workerWorkSpots[0]
+    const up = walkPath3(desk, workerDesk, layout)
+    const firstLow = up.findIndex(([x, y]) => x === STAIRS.lowX && y === 0)
+    const firstHigh = up.findIndex(([x, y]) => x === STAIRS.highX && y === FLOOR_HEIGHT)
+    const secondHigh = up.findIndex(([x, y]) => x === STAIRS_L3.highX && y === FLOOR3_HEIGHT)
+    expect(firstLow).toBeGreaterThan(-1)
+    expect(firstHigh).toBeGreaterThan(firstLow)
+    expect(secondHigh).toBe(firstHigh + 1)
+    expect(up.slice(0, firstLow + 1).every(([, y]) => y === 0)).toBe(true)
+    expect(up.slice(secondHigh).every(([, y]) => y === FLOOR3_HEIGHT)).toBe(true)
+    expect(up.at(-1)).toBe(workerDesk)
+    const down = walkPath3(workerDesk, desk, layout)
+    const lastGround = down.findIndex(([, y]) => y === 0)
+    expect(lastGround).toBeGreaterThan(-1)
+    expect(down.slice(lastGround).every(([, y]) => y === 0)).toBe(true)
+    expect(down.at(-1)).toEqual(desk)
+    // Completed children reach their lounge seat from lantai 1 and from the lantai-2 bedroom.
+    const loungeSeat = layout.workerLoungeSeats[1].position
+    const fromGround = walkPath3(desk, loungeSeat, layout)
+    expect(fromGround.at(-1)).toEqual(loungeSeat)
+    expect(fromGround.some(([x, y]) => x === STAIRS_L3.highX && y === FLOOR3_HEIGHT)).toBe(true)
+    expect(fromGround.filter(([, y]) => y === FLOOR_HEIGHT).length).toBeGreaterThan(0)
+    expect(fromGround.filter(([, y]) => y === FLOOR3_HEIGHT).length).toBeGreaterThan(0)
+    const bed = layout.beds[0]
+    const fromBed = walkPath3([bed[0], FLOOR_HEIGHT, bed[2] + 0.95], loungeSeat, layout)
+    expect(fromBed.at(-1)).toEqual(loungeSeat)
+    expect(fromBed.some(([x, y]) => x === STAIRS_L3.highX && y === FLOOR3_HEIGHT)).toBe(true)
+    // Lantai 2 walks still work as before.
+    const balcony: Vec3 = [0.6, FLOOR_HEIGHT, 5.5]
+    expect(walkPath3([-3, FLOOR_HEIGHT, 0.4], balcony, layout).at(-1)).toEqual(balcony)
+  })
+
+  it('spreads completed children across the lounge rug, clear of props, with fitted signs over the lounge', () => {
+    const stairwell = { minX: STAIRS_L3.lowX - 0.2, maxX: STAIRS_L3.highX + 0.9, minZ: STAIRS.z - STAIRS.width / 2 - 0.2, maxZ: STAIRS.z + STAIRS.width / 2 + 0.2 }
+    for (const completedCount of [1, 3, 12, 24, 30]) {
+      const seats = createLayout(1, 0, completedCount, [1]).workerLoungeSeats.map((seat) => seat.position)
+      expect(new Set(seats.map((point) => point.join(','))).size).toBe(completedCount)
+      for (const [x, y, z] of seats) {
+        expect(y).toBe(FLOOR3_HEIGHT)
+        // Inside the lounge rug with a margin, and off the stairwell.
+        expect(x).toBeGreaterThanOrEqual(WORKER_LOUNGE.minX + 0.3)
+        expect(x).toBeLessThanOrEqual(WORKER_LOUNGE.maxX - 0.3)
+        expect(z).toBeGreaterThanOrEqual(WORKER_LOUNGE.minZ + 0.3)
+        expect(z).toBeLessThanOrEqual(WORKER_LOUNGE.maxZ - 0.3)
+        expect(x > stairwell.minX && x < stairwell.maxX && z > stairwell.minZ && z < stairwell.maxZ).toBe(false)
+      }
+    }
+    // Three completed children spread across the rug instead of bunching at its right edge.
+    const three = createLayout(1, 0, 3, [1]).workerLoungeSeats.map((seat) => seat.position)
+    expect(Math.min(...three.map((point) => point[0]))).toBeLessThanOrEqual(WORKER_LOUNGE.minX + 1)
+    expect(Math.max(...three.map((point) => point[0])) - Math.min(...three.map((point) => point[0]))).toBeGreaterThan(1.5)
+    const full = createLayout(1, 0, 24, [1]).workerLoungeSeats.map((seat) => seat.position)
+    expect(Math.max(...full.map((point) => point[0])) - Math.min(...full.map((point) => point[0]))).toBeGreaterThan(8)
+    // The wall signs: the floor name is split as WORKER over RUANG so it fits the board, and
+    // SELESAI hangs over the middle of the lounge it labels.
+    expect(`${WORKER_SIGNS.subtitle} ${WORKER_SIGNS.title}`).toBe('RUANG WORKER')
+    expect(WORKER_SIGNS.title.length).toBeLessThanOrEqual(8)
+    expect(WORKER_SIGNS.lounge).toBe('SELESAI')
+    expect(WORKER_SIGNS.loungeX).toBe((WORKER_LOUNGE.minX + WORKER_LOUNGE.maxX) / 2)
+    const loungeMeanX = full.reduce((sum, point) => sum + point[0], 0) / full.length
+    expect(Math.abs(WORKER_SIGNS.loungeX - loungeMeanX)).toBeLessThan(1.5)
+  })
+
+  it('labels completed child badges with a capitalised outcome on the amber completed tone', () => {
+    expect(stationBadge(station({ stationType: 'child', state: 'Completed', room: 'Selesai', completionStatus: 'completed' }))).toEqual({ label: 'Completed', tone: 'unknown' })
+    expect(stationBadge(station({ stationType: 'child', state: 'Completed', room: 'Selesai', completionStatus: 'interrupted' }))).toEqual({ label: 'Interrupted', tone: 'unknown' })
+    expect(stationBadge(station({ stationType: 'child', state: 'Completed', room: 'Selesai', completionStatus: 'completed', privacy: 'locked' }))).toEqual({ label: 'Completed', tone: 'unknown' })
+    expect(stationBadge(station({ state: 'Completed' }))).toEqual({ label: 'Completed', tone: 'unknown' })
+    expect(stationBadge(station({ state: 'Working' }))).toEqual({ label: 'Working', tone: 'good' })
+    expect(stationBadge(station({ state: 'Idle', room: 'Lounge' }))).toEqual({ label: 'Idle', tone: 'unknown' })
+    expect(stationBadge(station({ state: 'Offline' }))).toEqual({ label: 'Offline', tone: 'muted' })
+  })
+
+  it('keeps floor-3 overflow desks and lounge seats unique for 1..24+ children, apart and off the stairwell', () => {
+    const stairwell = { minX: STAIRS_L3.lowX - 0.2, maxX: STAIRS_L3.highX + 0.9, minZ: STAIRS.z - STAIRS.width / 2 - 0.2, maxZ: STAIRS.z + STAIRS.width / 2 + 0.2 }
+    const overlaps = (rect: typeof stairwell, [x, , z]: Vec3) => x > rect.minX && x < rect.maxX && z > rect.minZ && z < rect.maxZ
+    for (const activeCount of [1, 13, 24, 30]) {
+      for (const completedCount of [1, 12, 24, 30]) {
+        const layout = createLayout(1, activeCount, completedCount, [1])
+        const desks = layout.workerDesks
+        const spots = layout.workerWorkSpots
+        const seats = layout.workerLoungeSeats.map((seat) => seat.position)
+        expect(desks).toHaveLength(activeCount)
+        expect(spots).toHaveLength(activeCount)
+        expect(seats).toHaveLength(completedCount)
+        expect(new Set([...desks, ...seats].map((point) => point.join(','))).size).toBe(activeCount + completedCount)
+        expect(new Set(spots.map((point) => point.join(','))).size).toBe(activeCount)
+        const floor = layout.workerFloor
+        for (const [x, y, z] of [...desks, ...spots, ...seats]) {
+          expect(y).toBe(FLOOR3_HEIGHT)
+          expect(floorOf([x, y, z])).toBe(3)
+          expect(x).toBeGreaterThanOrEqual(floor.minX)
+          expect(x).toBeLessThanOrEqual(floor.maxX)
+          expect(z).toBeGreaterThanOrEqual(floor.minZ)
+          expect(z).toBeLessThanOrEqual(floor.maxZ)
+          expect(overlaps(stairwell, [x, y, z])).toBe(false)
+        }
+        for (const [sx, , sz] of spots) {
+          expect(desks.some(([cx, , cz]) => Math.abs(cx - sx) < 1e-9 && Math.abs(cz - (sz + 0.75)) < 1e-9)).toBe(true)
+        }
+        // Overflow desks stand behind the aisle; completed children sit in the lounge in front of it.
+        expect(Math.max(...desks.map(([, , z]) => z))).toBeLessThan(Math.min(...seats.map(([, , z]) => z)))
+        for (const seat of layout.workerLoungeSeats) {
+          expect(seat.pose).toBe('floor')
+          expect(seat.seated).toBe(false)
+        }
+      }
     }
   })
 })

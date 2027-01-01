@@ -2,9 +2,8 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { officeStateBadge } from '../office-state.ts'
 import { agentLook } from '../agents.ts'
-import { clampTarget, controlsKey, createLayout, FLOOR_HEIGHT, floorOf, GAME_ROOM, idlePlan, placementFor, walkPath3, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
+import { clampTarget, controlsKey, createLayout, assignChildDesks, floorElevation, floorOf, GAME_ROOM, idlePlan, occupiedProfileDesks, placementFor, stationBadge, walkPath3, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
 import { Environment } from '../scene3d/environment.tsx'
 import { RBox, WorkDesk } from '../scene3d/props.tsx'
 import type { OfficeStation } from '../types.ts'
@@ -66,8 +65,8 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
       }
     }
     // Only the floor in view is drawn; from lantai 2 the agents outside on the ground stay visible.
-    const upstairs = group.position.y > FLOOR_HEIGHT / 2
-    group.visible = floor === 2 ? upstairs || outdoors(group.position.x, group.position.z, layout) : !upstairs
+    const characterFloor = floorOf(group.position.y)
+    group.visible = characterFloor === floor || (floor === 2 && characterFloor === 1 && outdoors(group.position.x, group.position.z, layout))
     if (!walking) group.rotation.y += Math.atan2(Math.sin(placement.facing - group.rotation.y), Math.cos(placement.facing - group.rotation.y)) * 0.12
     const swing = walking ? Math.sin(time * 10) * 0.6 : 0
     const arrived = !walking && path.current.length === 0
@@ -250,6 +249,19 @@ function useClock(interval: number) {
   return now
 }
 
+/**
+ * Which desk each active child hot-desks, kept stable between renders: a worker stays at its
+ * profile desk while its profile is away, and is evicted upstairs the moment the profile returns.
+ */
+function useChildDeskSeats(profileCount: number, childCount: number, occupiedDeskSeats: number[]): number[] {
+  const key = `${Math.max(1, profileCount)}:${childCount}:${occupiedDeskSeats.join(',')}`
+  const cache = useRef<{ key: string; seats: number[] }>({ key: '', seats: [] })
+  if (cache.current.key !== key) {
+    cache.current = { key, seats: assignChildDesks(Math.max(1, profileCount), childCount, occupiedDeskSeats, cache.current.seats) }
+  }
+  return cache.current.seats
+}
+
 function useThemeName(): 'dark' | 'light' {
   const read = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark')
   const [theme, setTheme] = useState<'dark' | 'light'>(read)
@@ -274,6 +286,7 @@ function Lighting({ theme }: { theme: 'dark' | 'light' }) {
 }
 
 const FLOORS: { floor: Floor; label: string; title: string }[] = [
+  { floor: 3, label: 'Ruang Worker', title: 'Lantai 3: Ruang Worker — overflow child desks and the Selesai lounge' },
   { floor: 2, label: 'Kamar & Balkon', title: 'Lantai 2: bedroom, lesehan and balcony' },
   { floor: 1, label: 'Kantor', title: 'Lantai 1: office, lounge, pantry and game room' },
 ]
@@ -291,7 +304,10 @@ function useStoredFlag(key: string): [boolean, (value: boolean) => void] {
 
 function useFloor(): [Floor, (floor: Floor) => void] {
   const [floor, setFloor] = useState<Floor>(() => {
-    try { return localStorage.getItem(FLOOR_KEY) === '2' ? 2 : 1 } catch { return 1 }
+    try {
+      const stored = Number(localStorage.getItem(FLOOR_KEY))
+      return stored === 2 || stored === 3 ? stored : 1
+    } catch { return 1 }
   })
   return [floor, (next: Floor) => {
     setFloor(next)
@@ -309,11 +325,22 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
   const [floor, setFloor] = useFloor()
   const [sleepMode, setSleepMode] = useStoredFlag(SLEEP_KEY)
   const now = useClock(2000)
-  // Profile/OpenCode stations keep hot-desk counts; child workers use separate workspace slots.
+  // Profile/OpenCode stations keep hot-desk counts; child workers use free profile desks or lantai 3.
   const profileStations = stations.filter((station) => station.stationType !== 'child')
   const childWorkstations = stations.filter((station) => station.stationType === 'child' && station.room === 'Workspace')
   const completedChildren = stations.filter((station) => station.stationType === 'child' && station.room === 'Selesai')
-  const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length), [profileStations.length, childWorkstations.length, completedChildren.length])
+  const occupiedDeskSeats = useMemo(() => occupiedProfileDesks(stations), [stations])
+  const childDeskSeats = useChildDeskSeats(profileStations.length, childWorkstations.length, occupiedDeskSeats)
+  const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats), [profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats])
+  // A working child lights the profile desk it hot-desks, and on lantai 3 the overflow desk it uses.
+  const childDeskKeys = new Set(layout.childDesks.filter(([, y]) => y === 0).map(([x, , z]) => `${x},${z}`))
+  const activeWorkerDesks = new Set<number>()
+  for (const station of childWorkstations) {
+    const spot = layout.childWorkSpots[Math.max(station.seat, 1) - 1]
+    if (!spot || floorOf(spot) !== 3) continue
+    const index = layout.workerWorkSpots.findIndex(([x, , z]) => x === spot[0] && z === spot[2])
+    if (index >= 0) activeWorkerDesks.add(index)
+  }
   // Idle agents wander between the lounge, the game room, the pantry, the street food and
   // lantai 2 (decorative only), spread so no two share a spot. With sleep mode on, every idle
   // agent goes to bed upstairs instead.
@@ -326,31 +353,34 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
   const floorCount = (value: Floor) => stations.filter((station) => floorOf(placement(station).position) === value).length
   const occupiedSeats = new Set(profileStations.filter((station) => station.room === 'Workspace' && station.roomPosition !== 'meeting-area' && station.state !== 'Offline').map((station) => station.seat))
   return <div className="office-3d" ref={setKeyTarget} tabIndex={0} role="region" aria-label="3D office. Drag to rotate, right-drag or two fingers to pan, scroll to zoom, arrow keys pan when focused. Page Up and Page Down change floors." onKeyDown={(event) => {
-    if (event.key === 'PageUp' || event.key === 'PageDown') { event.preventDefault(); setFloor(event.key === 'PageUp' ? 2 : 1) }
+    if (event.key === 'PageUp' || event.key === 'PageDown') {
+      event.preventDefault()
+      setFloor((event.key === 'PageUp' ? Math.min(3, floor + 1) : Math.max(1, floor - 1)) as Floor)
+    }
   }}>
     <Canvas shadows dpr={[1, 2]} camera={{ position: [-3, 13, 16], fov: 40, near: 0.5, far: 150 }} gl={{ antialias: true }}>
     <Lighting theme={theme}/>
     <Environment night={theme === 'dark'} layout={layout} floor={floor}/>
-    {floor === 1 && layout.desks.map((position, index) => <WorkDesk key={index} position={position} active={occupiedSeats.has(index + 1)} withChair/>)}
-    {floor === 1 && layout.childDesks.map((position, index) => <WorkDesk key={`child-desk-${index}`} position={position} active={childWorkstations.some((station) => station.seat === index + 1)} withChair/>)}
+    {floor === 1 && layout.desks.map((position, index) => <WorkDesk key={index} position={position} active={occupiedSeats.has(index + 1) || childDeskKeys.has(`${position[0]},${position[2]}`)} withChair/>)}
+    {floor === 3 && layout.workerDesks.map((position, index) => <WorkDesk key={`worker-desk-${index}`} position={position} active={activeWorkerDesks.has(index)} withChair/>)}
     {stations.map((station) => <Character key={station.id} station={station} placement={placement(station)} layout={layout} floor={floor} onSelect={onSelect} anchor={register(anchors, `agent-${station.id}`)}/>)}
     <LabelProjector anchors={anchors} labels={labels}/>
-    <Controls key={controlsKey(layout)} ref={view} panMode={panMode} keyTarget={keyTarget} layout={layout} elevation={floor === 2 ? FLOOR_HEIGHT : 0}/>
+    <Controls key={controlsKey(layout)} ref={view} panMode={panMode} keyTarget={keyTarget} layout={layout} elevation={floorElevation(floor)}/>
     </Canvas>
     <div className="office-3d-labels">
       {stations.map((station) => {
-        const badge = officeStateBadge(station.state)
+        const badge = stationBadge(station)
         const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state) || (station.stationType === 'child' && station.state === 'Completed')
         const idle = wandering(station)
         return <button key={station.id} ref={register(labels, `agent-${station.id}`)} type="button" className={`agent-tag-3d state-${station.state.toLowerCase()}${station.stationType === 'child' ? ' child-agent-tag' : ''}${station.state === 'Completed' ? ' completed-agent-tag' : ''}`} onClick={(event) => onSelect(station, event.currentTarget)} aria-label={`${station.name}. ${station.state}.${station.activity ? ` ${station.activity}.` : ''}${idle ? ` ${idle.placement.label ?? idle.stop.label}.` : ''} Open station details.`}>
           {busy && station.activity && <span className="speech speech-3d">{station.activity}</span>}
           {idle && <span className={`speech speech-3d speech-idle${idle.placement.pose === 'lie' ? ' speech-sleep' : ''}`}>{idle.placement.pose === 'lie' ? '💤 ' : ''}{idle.placement.label ?? idle.stop.label}</span>}
-          <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name}</span><span className={`badge ${badge.tone}`}>{station.state === 'Idle' ? 'Idle' : station.state === 'Completed' ? (station.privacy === 'locked' ? 'Completed' : (station.completionStatus ?? 'Completed')) : station.state}</span></span>
+          <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name}</span><span className={`badge ${badge.tone}`}>{badge.label}</span></span>
         </button>
       })}
     </div>
     <div className="office-3d-floors" role="group" aria-label="Floors">
-      {FLOORS.map((item) => <button key={item.floor} type="button" className={floor === item.floor ? 'active' : ''} aria-pressed={floor === item.floor} onClick={() => setFloor(item.floor)} title={`${item.title} (Page ${item.floor === 2 ? 'Up' : 'Down'})`}>
+      {FLOORS.map((item) => <button key={item.floor} type="button" className={floor === item.floor ? 'active' : ''} aria-pressed={floor === item.floor} onClick={() => setFloor(item.floor)} title={`${item.title} (${item.floor === 1 ? 'Page Down' : item.floor === 3 ? 'Page Up' : 'Page Up / Page Down'})`}>
         <b>{item.floor}</b><span>{item.label}</span><small>{floorCount(item.floor)}</small>
       </button>)}
     </div>
