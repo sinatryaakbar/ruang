@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { ARCADES, BALCONY, BALCONY_DOOR, BALCONY_TABLE, BATHROOM, BEANBAGS, CARROM, COFFEE_TABLE, ENTRANCE_X, FLAG, FLOOR_HEIGHT, FLOOR3_HEIGHT, type Floor as FloorNumber, GAME_DOOR, GAME_ROOM, GAME_TV, HAMMOCK, LESEHAN_TABLE, LOUNGE_PARTITION_END_Z, MEETING_DOOR_X, PARTITION_X, PING_PONG, SOFA, STAIRS, STAIRS_L3, STALL_ROTATION, trees, WORKER_LOUNGE, WORKER_SIGNS, type OfficeLayout, TV, type Vec3 } from '../office3d-layout.ts'
-import { AcOutdoorUnit, AirConditioner, ArcadeCabinet, Armchair, BathroomFittings, Beanbag, Bed, Bookshelf, CarromTable, ClothesLine, CoffeeTable, FlagPole, FloorCushion, Fridge, GalonDispenser, Gerobak, Hammock, KopiSepeda, LongTable, LowTable, Nightstand, OfficeChair, OfficeLight, PantryCounter, PingPongTable, Plant, Railing, RattanChair, RBox, SideTable, Sofa, Staircase, StreetLamp, StringLights, Television, Tree, Vendor, WallClock, Wardrobe, WaterTank, Whiteboard } from './props.tsx'
+import { ARCADES, BALCONY, BALCONY_DOOR, BALCONY_TABLE, BATHROOM, BEANBAGS, CARROM, COFFEE_TABLE, ENTRANCE_X, FLAG, FLOOR_HEIGHT, FLOOR3_HEIGHT, type Floor as FloorNumber, GAME_DOOR, GAME_ROOM, GAME_TV, HAMMOCK, LESEHAN_TABLE, LOUNGE_PARTITION_END_Z, MEETING_DOOR_X, PARTITION_X, PING_PONG, SOFA, STAIRS, STAIRS_L3, STALL_ROTATION, trees, WORKER_LOUNGE_TABLE_SCALE, WORKER_SIGNS, type OfficeLayout, TV, type Vec3 } from '../office3d-layout.ts'
+import { AcOutdoorUnit, AirConditioner, ArcadeCabinet, Armchair, BathroomFittings, Beanbag, Bed, Bookshelf, CarromTable, ClothesLine, CoffeeTable, Cyl, FlagPole, FloorCushion, Fridge, GalonDispenser, Gerobak, Hammock, KopiSepeda, LongTable, LowTable, Nightstand, OfficeChair, OfficeLight, PantryCounter, PingPongTable, Plant, Railing, RattanChair, RBox, SideTable, Sofa, Staircase, StreetLamp, StringLights, Television, Tree, Vendor, WallClock, Wardrobe, WaterTank, Whiteboard } from './props.tsx'
 import { asphalt, carpet, grass, pavingStones, signTexture, tileFloor, woodFloor } from './textures.ts'
 
 // The building (floors, walls, windows, furniture) and its surroundings (yard, sidewalk,
@@ -319,28 +319,69 @@ function Outdoors({ night, layout }: { night: boolean; layout: OfficeLayout }) {
   </group>
 }
 
+/** Warm pendant lamp over a lounge table: a cord, a rattan shade and a soft glow in the evening. */
+function WarmPendant({ position, night, glow }: { position: Vec3; night: boolean; glow: boolean }) {
+  return <group position={position}>
+    <Cyl position={[0, 0.3, 0]} radius={0.012} height={0.6} color="#5a4636"/>
+    <Cyl position={[0, 0, 0]} radius={0.3} top={0.08} height={0.26} color="#c9853f" roughness={0.75}/>
+    <Cyl position={[0, -0.12, 0]} radius={0.27} height={0.02} color="#fff1c4" emissive="#ffcf6b" emissiveIntensity={night ? 2 : 0.35}/>
+    {night && glow && <pointLight position={[0, -0.35, 0]} color="#ffcf8a" intensity={4} distance={5} decay={2}/>}
+  </group>
+}
+
+/** Standing lounge lamp beside the seating: a warm shade that glows in the evening. */
+function LoungeLamp({ position, night }: { position: Vec3; night: boolean }) {
+  return <group position={position}>
+    <Cyl position={[0, 0.03, 0]} radius={0.17} height={0.06} color="#3a3f44" metalness={0.4}/>
+    <Cyl position={[0, 0.85, 0]} radius={0.025} height={1.58} color="#4a3b2c"/>
+    <Cyl position={[0, 1.72, 0]} radius={0.26} top={0.14} height={0.3} color="#f2d7a6" emissive="#ffd27a" emissiveIntensity={night ? 1.3 : 0.25} roughness={0.9}/>
+    {night && <pointLight position={[0, 1.6, 0]} color="#ffcf8a" intensity={5} distance={6} decay={2}/>}
+  </group>
+}
+
 /**
- * Lantai 3 'Ruang Worker': a dedicated floor above the house. Overflow desks for active child
- * agents whose profiles have claimed their desks stand behind the aisle, and completed children
- * sit in the Selesai lounge in front of it. The plate follows `layout.workerFloor`, with the
- * stairwell open where the second flight arrives.
+ * Lantai 3 'Ruang Worker': three zones on one warm wood plate, with the stairwell open where the
+ * second flight arrives. The back left holds a 3 x 4 block of empty desks beside the active
+ * overflow desks; the front left and the back right hold the Selesai lounges, with five informal
+ * coffee-table groups (sofas, armchairs, beanbags, cushions, pendants, lamps and plants) fitted
+ * over two small rugs. The plate follows `layout.workerFloor`.
  */
 function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }) {
   const { minX, maxX, minZ, maxZ } = layout.workerFloor
   const wood = useMemo(() => woodFloor([4, 4]), [])
-  const loungeRug = useMemo(() => carpet('#5b7c8c', [2, 2]), [])
+  const frontRug = useMemo(() => carpet('#8a5a44', [2, 2]), [])
+  const backRug = useMemo(() => carpet('#7d5a46', [2, 2]), [])
   const H = FLOOR3_HEIGHT
   const hole = { minX: STAIRS.highX, maxX: STAIRS.lowX, minZ: STAIRS.z - STAIRS.width / 2 - 0.05, maxZ: STAIRS.z + STAIRS.width / 2 + 0.05 }
   // The slab, leaving the stairwell open: [minX, maxX, minZ, maxZ] pieces.
   const slab: [number, number, number, number][] = [
     [minX, maxX, minZ, hole.minZ], [minX, hole.minX, hole.minZ, hole.maxZ], [hole.maxX, maxX, hole.minZ, hole.maxZ], [minX, maxX, hole.maxZ, maxZ],
   ]
-  const cushions = ['#e9c46a', '#2a9d8f', '#e76f51', '#3d7fd6', '#8d5bc1', '#d64545']
-  const lounge = { ...WORKER_LOUNGE, minX: Math.min(WORKER_LOUNGE.minX, ...layout.workerLoungeSeats.map(({ position: [x] }) => x - 0.55)) }
+  const clusters = layout.workerLoungeClusters
+  const rugs = layout.workerLoungeRugs
+  const sofaColors = ['#9a5f43', '#7d4b36', '#a86a45']
+  const armchairColors = ['#c96a45', '#d99a4e', '#a8634a', '#8a9a5b']
+  const beanbagColors = ['#e07a5f', '#2a9d8f', '#e9c46a', '#8d6cab']
+  const cushionColors = ['#f2c58a', '#e9c46a', '#d9784a']
+  const plants: Vec3[] = [
+    [-11.05, 0, -5.95],
+    [12.05, 0, -5.95],
+    [-11.05, 0, 5.95],
+    [12.05, 0, 5.95],
+    [5.95, 0, 4.95],
+  ]
+  // One suspended LED bar per pair of desk columns over the stock desk rows, so desks stay lit
+  // without adding a light per setup.
+  const deskColumns = [...new Set(layout.workerDesks.map(([x]) => x))].sort((a, b) => a - b)
+  const deskLights: Vec3[] = []
+  for (let index = 0; index < deskColumns.length; index += 2) {
+    const pair = deskColumns.slice(index, index + 2)
+    deskLights.push([pair.reduce((sum, x) => sum + x, 0) / pair.length, 2.4, -2.7])
+  }
   return <group position={[0, H, 0]}>
-    {slab.map(([x1, x2, z1, z2]) => <RBox key={`slab${x1},${z1}`} position={[(x1 + x2) / 2, -0.11, (z1 + z2) / 2]} size={[x2 - x1, 0.22, z2 - z1]} radius={0.01} color="#cfc6b5"/>)}
-    {slab.map(([x1, x2, z1, z2]) => <Floor key={`floor${x1},${z1}`} position={[(x1 + x2) / 2, 0.005, (z1 + z2) / 2]} size={[x2 - x1, z2 - z1]} map={wood} roughness={0.55}/>)}
-    <Floor position={[(lounge.minX + lounge.maxX) / 2, 0.012, (lounge.minZ + lounge.maxZ) / 2]} size={[lounge.maxX - lounge.minX, lounge.maxZ - lounge.minZ]} map={loungeRug}/>
+    {slab.map(([x1, x2, z1, z2]) => <RBox key={`slab${x1},${z1}`} position={[(x1 + x2) / 2, -0.11, (z1 + z2) / 2]} size={[x2 - x1, 0.22, z2 - z1]} radius={0.01} color="#cfc6b5"/>) }
+    {slab.map(([x1, x2, z1, z2]) => <Floor key={`floor${x1},${z1}`} position={[(x1 + x2) / 2, 0.005, (z1 + z2) / 2]} size={[x2 - x1, z2 - z1]} map={wood} roughness={0.55}/>) }
+    {rugs.map((rug, index) => <Floor key={`lounge-rug-${index}`} position={[(rug.minX + rug.maxX) / 2, 0.012, (rug.minZ + rug.maxZ) / 2]} size={[rug.maxX - rug.minX, rug.maxZ - rug.minZ]} map={index === 0 ? frontRug : backRug}/>) }
     {/* Cut-away walls: full at the back and sides, low towards the camera */}
     <Wall from={[minX, minZ]} to={[maxX, minZ]}/>
     <Wall from={[minX, minZ]} to={[minX, maxZ]}/>
@@ -348,20 +389,44 @@ function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }
     <Wall from={[minX, maxZ]} to={[maxX, maxZ]} height={0.55}/>
     <group rotation={[0, -Math.PI / 2, 0]} position={[maxX - 0.14, 1.55, -1.4]}><Window position={[0, 0, 0]} width={1.6} night={night}/></group>
     <group rotation={[0, -Math.PI / 2, 0]} position={[maxX - 0.14, 1.55, 2.2]}><Window position={[0, 0, 0]} width={1.6} night={night}/></group>
-    {/* Selesai lounge: a cushion per completed child, spread across the rug, with plants at the corners */}
-    {layout.workerLoungeSeats.map(({ position: [x, , z] }, index) => <FloorCushion key={index} position={[x, 0, z]} color={cushions[index % cushions.length]}/>)}
-    <Plant position={[minX + 0.5, 0, minZ + 0.5]} size={0.9}/>
-    <Plant position={[maxX - 0.5, 0, maxZ - 0.5]} size={0.9}/>
+    {/* Selesai lounges: informal groups of seats around coffee and low tables, with warm lamps */}
+    {clusters.map((cluster, index) => {
+      const [cx, cz] = cluster.center
+      const sofaColor = sofaColors[index % sofaColors.length]
+      return <group key={`lounge-cluster-${index}`}>
+        <group position={[cx, 0, cz]} scale={[WORKER_LOUNGE_TABLE_SCALE, 1, WORKER_LOUNGE_TABLE_SCALE]}>
+          {cluster.table === 'low' ? <LowTable position={[0, 0, 0]}/> : <CoffeeTable position={[0, 0, 0]}/>}
+        </group>
+        {cluster.sofa && <Sofa position={[cluster.sofa.position[0], 0, cluster.sofa.position[2]]} rotation={cluster.sofa.rotation} color={sofaColor}/>}
+        {cluster.seats.map((seat, seatIndex) => {
+          const [x, , z] = seat.position
+          if (seat.kind === 'sofa') return null
+          if (seat.kind === 'beanbag') {
+            return <group key={seatIndex} position={[x, 0, z]} rotation={[0, seat.facing, 0]}>
+              <Beanbag position={[0, 0, 0]} color={beanbagColors[(index + seatIndex) % beanbagColors.length]}/>
+            </group>
+          }
+          return <group key={seatIndex} position={[x, 0, z]} rotation={[0, seat.facing, 0]}>
+            <Armchair position={[0, 0, 0]} rotation={0} color={armchairColors[(index + seatIndex) % armchairColors.length]}/>
+            {/* A throw cushion against the armchair's back */}
+            <RBox position={[0, 0.63, -0.22]} size={[0.42, 0.32, 0.12]} radius={0.06} color={cushionColors[(index + seatIndex) % cushionColors.length]} roughness={0.95}/>
+          </group>
+        })}
+        <WarmPendant position={[cx, 2.05, cz]} night={night} glow={index < 5}/>
+      </group>
+    })}
+    <LoungeLamp position={[6.1, 0, 2.25]} night={night}/>
+    <LoungeLamp position={[11.8, 0, 4]} night={night}/>
+    {plants.map((position) => <Plant key={position.join(',')} position={position} size={0.7}/>) }
     {/* Signs on the back wall: the floor's name (WORKER over RUANG, so it fits the board) and
-        SELESAI hanging over the middle of the lounge it labels */}
+        SELESAI over each of the two lounges it labels */}
     <mesh position={[WORKER_SIGNS.titleX, WORKER_SIGNS.y, minZ + 0.14]}><planeGeometry args={[2.88, 0.9]}/><meshBasicMaterial map={signTexture(WORKER_SIGNS.title, '#4a4670', '#f2c58a', WORKER_SIGNS.subtitle)} transparent/></mesh>
-    <mesh position={[WORKER_SIGNS.loungeX, WORKER_SIGNS.y, minZ + 0.14]}><planeGeometry args={[2.2, 0.69]}/><meshBasicMaterial map={signTexture(WORKER_SIGNS.lounge, '#6b5230', '#f2c58a')} transparent/></mesh>
-    {/* Railing around the stairwell, and the lights over the overflow desks and lounge */}
+    {WORKER_SIGNS.loungeXs.map((x) => <mesh key={`lounge-sign-${x}`} position={[x, WORKER_SIGNS.y, minZ + 0.14]}><planeGeometry args={[2.2, 0.69]}/><meshBasicMaterial map={signTexture(WORKER_SIGNS.lounge, '#6b5230', '#f2c58a')} transparent/></mesh>)}
+    {/* Railing around the stairwell, and the shared lights over the workspace desks */}
     <Railing position={[(hole.minX + hole.maxX) / 2, 0, hole.minZ]} length={hole.maxX - hole.minX}/>
     <Railing position={[hole.maxX, 0, STAIRS.z]} length={hole.maxZ - hole.minZ} rotation={Math.PI / 2}/>
-    {layout.workerDesks.map(([x, , z], index) => <OfficeLight key={index} position={[x, 2.4, z + 0.2]} night={night}/>)}
-    <OfficeLight position={[-4, 2.4, 4.2]} night={night}/>
-    <OfficeLight position={[8.6, 2.4, 3.6]} night={night}/>
+    {deskLights.map((position) => <OfficeLight key={position.join(',')} position={position} night={night}/>) }
+    <OfficeLight position={[8.6, 2.4, 3.8]} night={night}/>
   </group>
 }
 

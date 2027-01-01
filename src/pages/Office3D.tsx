@@ -31,7 +31,7 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
   const completed = station.state === 'Completed'
   const offline = station.state === 'Offline'
   const unknown = station.state === 'Unknown'
-  const tint = (color: string) => offline || completed ? '#7b7f7d' : color
+  const tint = (color: string) => offline ? '#7b7f7d' : color
   // Only the first placement is applied as a prop; later changes are walked to via the aisle.
   const [start] = useState<Vec3>(() => placement.position)
   const path = useRef<THREE.Vector3[]>([])
@@ -89,7 +89,8 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
       // Lying down: the body tips back so the head rests towards the pillow (local -z).
       body.current.rotation.x += ((lying ? -Math.PI / 2 : 0) - body.current.rotation.x) * 0.2
       const talk = station.state === 'Collaborating' && !walking ? Math.abs(Math.sin(time * 5)) * 0.03 : 0
-      const breathe = station.state === 'Idle' ? Math.sin(time * (lying ? 1.2 : 2)) * 0.015 : 0
+      const breathe = completed && seated ? Math.sin(time * 1.5 + station.seat) * 0.012
+        : station.state === 'Idle' ? Math.sin(time * (lying ? 1.2 : 2)) * 0.015 : 0
       body.current.position.y = lying ? (placement.height ?? 0.5) + 0.16 + breathe : (onFloor ? -0.5 : seated ? -0.14 : 0) + talk + breathe
     }
   })
@@ -108,8 +109,9 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
       <RBox position={[0.09, 1.52, 0.186]} size={[0.06, 0.07, 0.01]} radius={0.004} color="#17201e" shadow={false}/>
       <RBox position={[0, 1.4, 0.186]} size={[0.12, 0.025, 0.01]} radius={0.004} color="#9a5a44" shadow={false}/>
       {unknown && <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}><ringGeometry args={[0.45, 0.55, 24]}/><meshBasicMaterial color="#e9c47b" transparent opacity={0.85}/></mesh>}
-      <object3D ref={anchor} position={[0, 2.05, 0]}/>
+      {!completed && <object3D ref={anchor} position={[0, 2.05, 0]}/>}
     </group>
+    {completed && <object3D ref={anchor} position={[0, 1.91, 0]}/>}
   </group>
 }
 
@@ -372,10 +374,13 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
         const badge = stationBadge(station)
         const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state) || (station.stationType === 'child' && station.state === 'Completed')
         const idle = wandering(station)
-        return <button key={station.id} ref={register(labels, `agent-${station.id}`)} type="button" className={`agent-tag-3d state-${station.state.toLowerCase()}${station.stationType === 'child' ? ' child-agent-tag' : ''}${station.state === 'Completed' ? ' completed-agent-tag' : ''}`} onClick={(event) => onSelect(station, event.currentTarget)} aria-label={`${station.name}. ${station.state}.${station.activity ? ` ${station.activity}.` : ''}${idle ? ` ${idle.placement.label ?? idle.stop.label}.` : ''} Open station details.`}>
+        const compact = station.room === 'Selesai' && station.privacy !== 'locked' && completedChildren.length > 4
+        const outcome = badge.label === 'Completed' ? '✓' : badge.label === 'Interrupted' ? 'Ⅱ' : '!'
+        return <button key={station.id} ref={register(labels, `agent-${station.id}`)} type="button" className={`agent-tag-3d state-${station.state.toLowerCase()}${station.stationType === 'child' ? ' child-agent-tag' : ''}${station.state === 'Completed' ? ' completed-agent-tag' : ''}`} onClick={(event) => onSelect(station, event.currentTarget)} title={compact ? `${station.name}: ${badge.label}` : undefined} aria-label={`${station.name}. ${badge.label}.${station.activity ? ` ${station.activity}.` : ''}${idle ? ` ${idle.placement.label ?? idle.stop.label}.` : ''} Open station details.`}>
           {busy && station.activity && <span className="speech speech-3d">{station.activity}</span>}
           {idle && <span className={`speech speech-3d speech-idle${idle.placement.pose === 'lie' ? ' speech-sleep' : ''}`}>{idle.placement.pose === 'lie' ? '💤 ' : ''}{idle.placement.label ?? idle.stop.label}</span>}
-          <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name}</span><span className={`badge ${badge.tone}`}>{badge.label}</span></span>
+          {compact ? <span className="lounge-tag" data-outcome={badge.label}>{outcome} {station.name.replace(/^Worker /, '')}</span>
+            : <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name}</span><span className={`badge ${badge.tone}`}>{badge.label}</span></span>}
         </button>
       })}
     </div>

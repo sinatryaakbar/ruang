@@ -18,9 +18,10 @@ import { officeStateBadge } from './office-state.ts'
 // the desks), a lesehan corner and a bathroom, reached by the stairs by the entrance, with a
 // ruko-style balcony over the front. Positions on lantai 2 have y = FLOOR_HEIGHT.
 //
-// Lantai 3 sits above that, FLOOR3_HEIGHT up: 'Ruang Worker', holding the overflow desks for
-// active child agents whose profiles have claimed their desks and the Selesai lounge for
-// completed children. Positions on lantai 3 have y = FLOOR3_HEIGHT.
+// Lantai 3 sits above that, FLOOR3_HEIGHT up: 'Ruang Worker' in three zones on one wood plate —
+// a 3 x 4 block of empty desks and the active overflow desks at the back left, a three-group
+// Selesai lounge across the front left, and two staggered Selesai groups at the back right.
+// Positions on lantai 3 have y = FLOOR3_HEIGHT.
 
 export type Vec3 = [number, number, number]
 
@@ -102,25 +103,118 @@ const DESK_RIGHT_X = -2
 const DESK_PITCH = 2.6
 const DESK_ROWS_Z = [-3.5, -1]
 const MIN_DESK_COLUMNS = 3
-/** Lantai 3 plate: a fixed open floor above the house. It only grows to the left when many
- * workers overflow the profile desks and the lounge needs more columns. */
+/** Lantai 3 plate: a fixed open floor above the house. It only grows at its outer edges when more
+ * than 9 active children overflow the profile desks (extra desk rows behind) or more than 20
+ * completed children need seats (an extra front-row lounge group to the left). */
 export const WORKER_FLOOR = { minX: -11.5, maxX: 12.5, minZ: -6.4, maxZ: 6.4 }
-/** Overflow desks on lantai 3: four rows that grow to the left, one per active child without a free profile desk. */
-const WORKER_DESK_RIGHT_X = 4
-const WORKER_DESK_PITCH_X = 2.15
-const WORKER_DESK_ROWS_Z = [-5, -2.75, -0.5, 1.75]
-const WORKER_AISLE_Z = 2.55
-/** Selesai lounge on lantai 3: floor cushions in rows across the lounge rug, left of the stairwell. */
-const WORKER_LOUNGE_ROWS_Z = [3.15, 4.25, 5.35]
-const WORKER_LOUNGE_COLUMNS = 10
-const WORKER_LOUNGE_LEFT_X = -10.6
-const WORKER_LOUNGE_PITCH_X = 1.1
-/** Lantai 3 Selesai lounge rug bounds. Completed children's cushions fill it in rows, spread left
- * to right so even a few completed workers sit across the rug rather than bunched at one edge. */
-export const WORKER_LOUNGE = { minX: -11.2, maxX: 0.6, minZ: 2.65, maxZ: 6.1 }
+/** Empty desk-and-chair setups always furnished at the back left of lantai 3: 3 rows x 4 columns. */
+export const WORKER_FREE_DESKS = 12
+const WORKER_DESK_PITCH_X = 2.3
+const WORKER_DESK_PITCH_Z = 2.3
+/** The twelve spare desks sit in a 3 x 4 block at the back left, clear of the stairwell. */
+const WORKER_SPARE_COLUMNS_X = [-10.15, -7.85, -5.55, -3.25]
+const WORKER_SPARE_ROWS_Z = [-5, -2.7, -0.4]
+/** Active overflow desks stand between the spare block and the east lane, three rows on the stock
+ * plate; extra rows grow back behind them without moving an existing worker. */
+const WORKER_ACTIVE_COLUMNS_X = [-0.95, 1.35, 3.65]
+const WORKER_ACTIVE_FRONT_Z = -0.4
+/** Clearance kept between the outermost desks and the plate edge. */
+const WORKER_DESK_MARGIN = 0.65
+/** Clear floor lanes on lantai 3: a cross aisle in front of the desks, a front aisle along the
+ * cutting wall, and the east lane up from the stair landing to the cross aisle. */
+const WORKER_AISLE_Z = 1.4
+const WORKER_FRONT_AISLE_Z = 5.7
+const WORKER_EAST_LANE_X = 5.2
+const WORKER_EAST_EDGE_X = 12
+/** Selesai lounges on lantai 3: three groups of four in a row across the front left, and two
+ * staggered groups of four at the back right behind the stairwell. Each group is an informal
+ * table with four seats (sofa, armchairs, beanbags), every seat facing the table. Past twenty
+ * completed workers extra groups grow the plate left, keeping every existing seat in place. */
+const LOUNGE_CLUSTER_SEATS = 4
+const LOUNGE_BASE_COUNT = 5
+const LOUNGE_BASE_SEATS = LOUNGE_BASE_COUNT * LOUNGE_CLUSTER_SEATS
+const LOUNGE_RUG_PADDING = 0.25
+const LOUNGE_CLUSTER_MARGIN = 0.3
+const LOUNGE_FRONT_PITCH_X = 4.7
+const LOUNGE_FRONT_Z = 2.5
+/** Floor-3 lounge tables are scaled down so their full footprint clears the seats on the tight plate. */
+export const WORKER_LOUNGE_TABLE_SCALE = 0.75
+export type LoungeSeatKind = 'sofa' | 'armchair' | 'beanbag'
+export interface LoungeSeat {
+  /** Seat spot on lantai 3 (y = FLOOR3_HEIGHT). */
+  position: Vec3
+  /** The way the character faces, towards the cluster's table. */
+  facing: number
+  kind: LoungeSeatKind
+}
+export interface LoungeCluster {
+  /** Small table at the centre of the cluster: a coffee table or a low table. */
+  table: 'coffee' | 'low'
+  center: [number, number]
+  /** The sofa the cluster's sofa seats sit on (two seats back to back with its cushions). */
+  sofa?: { position: Vec3; rotation: number }
+  /** Footprint of the cluster's furniture, to keep it clear of desks, walls, stairs. */
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
+  /** Seat slots around the table, in fill order. */
+  seats: LoungeSeat[]
+}
+interface LoungeSeatSpec { angle: number; radius: number; kind: 'armchair' | 'beanbag' }
+interface LoungeClusterStyle {
+  table: 'coffee' | 'low'
+  sofa?: { angle: number; radius: number }
+  seats: LoungeSeatSpec[]
+}
+/** Five varied group styles so no two chairs pods look stamped from one template: the sofa changes
+ * side between the three front groups, the beanbag/armchair mix changes, and the seat ring is
+ * gently rotated off the cardinal axes. */
+const LOUNGE_CLUSTER_STYLES: LoungeClusterStyle[] = [
+  { table: 'coffee', sofa: { angle: Math.PI, radius: 0.96 }, seats: [
+    { angle: 0.7, radius: 1.06, kind: 'armchair' },
+    { angle: -0.69, radius: 1.055, kind: 'armchair' },
+  ] },
+  { table: 'low', seats: [
+    { angle: 0.16, radius: 0.96, kind: 'armchair' },
+    { angle: 1.64, radius: 1, kind: 'beanbag' },
+    { angle: 3.15, radius: 1.01, kind: 'armchair' },
+    { angle: 4.78, radius: 1.01, kind: 'beanbag' },
+  ] },
+  { table: 'coffee', sofa: { angle: -Math.PI / 2, radius: 1 }, seats: [
+    { angle: 0.7, radius: 1.05, kind: 'armchair' },
+    { angle: 1.89, radius: 1.04, kind: 'beanbag' },
+  ] },
+  { table: 'low', seats: [
+    { angle: 0.55, radius: 1, kind: 'beanbag' },
+    { angle: 2.03, radius: 1.08, kind: 'armchair' },
+    { angle: 3.6, radius: 0.99, kind: 'armchair' },
+    { angle: 5.6, radius: 1.04, kind: 'beanbag' },
+  ] },
+  { table: 'coffee', sofa: { angle: Math.PI / 2, radius: 1 }, seats: [
+    { angle: -2.26, radius: 1.075, kind: 'armchair' },
+    { angle: -0.91, radius: 1.075, kind: 'armchair' },
+  ] },
+]
+/** Base groups in seating order, alternating front and back-right so a few completed workers sit
+ * in both lounges: front left, back right rear, front middle, back right front, front right. */
+const LOUNGE_BASE_LAYOUT: { center: [number, number]; style: number }[] = [
+  { center: [-9.45, 3.95], style: 0 },
+  { center: [7.2, -3.5], style: 1 },
+  { center: [-4.85, 3.75], style: 2 },
+  { center: [10.3, -0.7], style: 3 },
+  { center: [-0.15, 4], style: 4 },
+]
 /** Lantai 3 wall signs: the floor name is drawn 'WORKER' with 'RUANG' beneath so the whole name
- * fits the sign board without clipping, and 'SELESAI' hangs over the middle of the lounge. */
-export const WORKER_SIGNS = { title: 'WORKER', subtitle: 'RUANG', lounge: 'SELESAI', titleX: 0.6, loungeX: (WORKER_LOUNGE.minX + WORKER_LOUNGE.maxX) / 2, y: 2.08 }
+ * fits the sign board without clipping, and 'SELESAI' hangs over each of the two lounges. */
+export const WORKER_SIGNS = {
+  title: 'WORKER',
+  subtitle: 'RUANG',
+  lounge: 'SELESAI',
+  titleX: (WORKER_FLOOR.minX + WORKER_FLOOR.maxX) / 2,
+  loungeXs: [
+    LOUNGE_BASE_LAYOUT.filter(({ center: [, z] }) => z > LOUNGE_FRONT_Z).reduce((sum, { center: [x] }) => sum + x, 0) / 3,
+    LOUNGE_BASE_LAYOUT.filter(({ center: [, z] }) => z <= LOUNGE_FRONT_Z).reduce((sum, { center: [x] }) => sum + x, 0) / 2,
+  ],
+  y: 2.08,
+}
 /** The stock building (up to six agents), the scene width the camera is framed for and the right
  * edge of the grounds it keeps in view (game room wing and the yard beside it). */
 const BASE_MIN_X = -9.5
@@ -152,6 +246,11 @@ export interface OfficeLayout {
   workerWorkSpots: Vec3[]
   /** Selesai lounge seats on lantai 3, one per completed child, in seat order. */
   workerLoungeSeats: Placement[]
+  /** Furnished lounge groups on lantai 3: three at the front left and two staggered at the back
+   * right, with extra front groups growing left past twenty completed workers. */
+  workerLoungeClusters: LoungeCluster[]
+  /** Two fitted rugs under the two lounges, in order: front lounge, back-right lounge. */
+  workerLoungeRugs: { minX: number; maxX: number; minZ: number; maxZ: number }[]
   /** One bed per agent on lantai 2 (y = FLOOR_HEIGHT). */
   beds: Vec3[]
   /** Walking line up the gang (alley) along the left outside wall, between the wall and the carts. */
@@ -179,26 +278,108 @@ function stallSpot(stall: Vec3, x: number, z: number, facing: number, seated = f
   return spot(stall[0] + x * cos + z * sin, stall[2] - x * sin + z * cos, facing + STALL_ROTATION, seated)
 }
 
-/** The n-th overflow desk on lantai 3: columns right to left, four rows each, so an active child
- * keeps its desk while more overflow children start working. */
-function workerDeskAt(index: number): Vec3 {
-  const row = index % WORKER_DESK_ROWS_Z.length
-  const column = Math.floor(index / WORKER_DESK_ROWS_Z.length)
-  return [WORKER_DESK_RIGHT_X - column * WORKER_DESK_PITCH_X, FLOOR3_HEIGHT, WORKER_DESK_ROWS_Z[row]]
+/** The twelve empty desks: a fixed 3 rows x 4 columns block at the back left. */
+const WORKER_SPARE_DESK_SLOTS: [number, number][] = WORKER_SPARE_ROWS_Z.flatMap((rowZ) =>
+  WORKER_SPARE_COLUMNS_X.map((columnX): [number, number] => [columnX, rowZ]),
+)
+
+/** The n-th active overflow desk on lantai 3: a fixed slot in the middle workspace, filling rows
+ * from the front and growing extra rows back behind the stock plate without moving earlier desks. */
+function workerActiveDeskAt(index: number): Vec3 {
+  const column = index % WORKER_ACTIVE_COLUMNS_X.length
+  const row = Math.floor(index / WORKER_ACTIVE_COLUMNS_X.length)
+  return [WORKER_ACTIVE_COLUMNS_X[column], FLOOR3_HEIGHT, WORKER_ACTIVE_FRONT_Z - row * WORKER_DESK_PITCH_Z]
 }
 
-/** The n-th Selesai lounge seat on lantai 3: floor cushions spread across the lounge rug in
- * rows (left to right, back row first), with columns extending left beyond the rug if needed. */
-function workerLoungeSeat(index: number): Placement {
-  const rows = WORKER_LOUNGE_ROWS_Z.length
-  if (index < WORKER_LOUNGE_COLUMNS * rows) {
-    const row = Math.floor(index / WORKER_LOUNGE_COLUMNS)
-    const column = index % WORKER_LOUNGE_COLUMNS
-    return { position: [WORKER_LOUNGE_LEFT_X + column * WORKER_LOUNGE_PITCH_X, FLOOR3_HEIGHT, WORKER_LOUNGE_ROWS_Z[row]], facing: row % 2 === 0 ? 0 : Math.PI, seated: false, pose: 'floor' }
+/** The n-th empty spare desk on lantai 3: always the same fixed 3 x 4 block at the back left. */
+function workerSpareDeskAt(index: number): Vec3 {
+  const [x, z] = WORKER_SPARE_DESK_SLOTS[index]
+  return [x, FLOOR3_HEIGHT, z]
+}
+
+/** How many lounge groups are furnished: the five base groups (three front, two back right) plus
+ * one extra front group for every four completed workers beyond twenty. */
+function workerLoungeClusterCount(completed: number): number {
+  return LOUNGE_BASE_COUNT + Math.ceil(Math.max(0, completed - LOUNGE_BASE_SEATS) / LOUNGE_CLUSTER_SEATS)
+}
+
+const normalizeAngle = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
+const polarPoint = (cx: number, cz: number, angle: number, radius: number): [number, number] => [
+  cx + Math.sin(angle) * radius,
+  cz + Math.cos(angle) * radius,
+]
+const rotatedBox = (x: number, z: number, halfX: number, halfZ: number, rotation: number) => {
+  const c = Math.abs(Math.cos(rotation))
+  const s = Math.abs(Math.sin(rotation))
+  const ex = halfX * c + halfZ * s
+  const ez = halfX * s + halfZ * c
+  return { minX: x - ex, maxX: x + ex, minZ: z - ez, maxZ: z + ez }
+}
+type Box = { minX: number; maxX: number; minZ: number; maxZ: number }
+const unionBoxes = (boxes: Box[]): Box => ({
+  minX: Math.min(...boxes.map((box) => box.minX)),
+  maxX: Math.max(...boxes.map((box) => box.maxX)),
+  minZ: Math.min(...boxes.map((box) => box.minZ)),
+  maxZ: Math.max(...boxes.map((box) => box.maxZ)),
+})
+
+/** The n-th lounge group: a small table with four seats gathered around it. Seat angles and
+ * radii vary per style, sofa seats ride the sofa's cushions, and every seat turns to the table. */
+function workerLoungeClusterAt(index: number): LoungeCluster {
+  const isBase = index < LOUNGE_BASE_COUNT
+  const base = isBase ? LOUNGE_BASE_LAYOUT[index] : undefined
+  const extra = index - LOUNGE_BASE_COUNT
+  const center: [number, number] = base ? base.center : [
+    LOUNGE_BASE_LAYOUT[0].center[0] - LOUNGE_FRONT_PITCH_X * (extra + 1),
+    LOUNGE_BASE_LAYOUT[0].center[1] + (extra % 2 === 0 ? -0.1 : 0.1),
+  ]
+  const style = LOUNGE_CLUSTER_STYLES[(base ? base.style : extra % LOUNGE_CLUSTER_STYLES.length) % LOUNGE_CLUSTER_STYLES.length]
+  const [cx, cz] = center
+  const boxes: Box[] = [{
+    minX: cx - 0.65 * WORKER_LOUNGE_TABLE_SCALE,
+    maxX: cx + 0.65 * WORKER_LOUNGE_TABLE_SCALE,
+    minZ: cz - (style.table === 'low' ? 0.4 : 0.35) * WORKER_LOUNGE_TABLE_SCALE,
+    maxZ: cz + (style.table === 'low' ? 0.4 : 0.35) * WORKER_LOUNGE_TABLE_SCALE,
+  }]
+  const seats: LoungeSeat[] = []
+  let sofa: LoungeCluster['sofa']
+  if (style.sofa) {
+    const [sx, sz] = polarPoint(cx, cz, style.sofa.angle, style.sofa.radius)
+    const rotation = normalizeAngle(style.sofa.angle + Math.PI)
+    sofa = { position: [sx, FLOOR3_HEIGHT, sz], rotation }
+    for (const along of [-0.5, 0.5]) {
+      seats.push({
+        position: [sx + along * Math.cos(rotation), FLOOR3_HEIGHT, sz - along * Math.sin(rotation)],
+        facing: rotation,
+        kind: 'sofa',
+      })
+    }
+    boxes.push(rotatedBox(sx, sz, 1.2, 0.46, rotation))
   }
-  const extra = index - WORKER_LOUNGE_COLUMNS * rows
-  const row = extra % rows
-  return { position: [WORKER_LOUNGE_LEFT_X - WORKER_LOUNGE_PITCH_X * (Math.floor(extra / rows) + 1), FLOOR3_HEIGHT, WORKER_LOUNGE_ROWS_Z[row]], facing: row % 2 === 0 ? 0 : Math.PI, seated: false, pose: 'floor' }
+  for (const spec of style.seats) {
+    const [x, z] = polarPoint(cx, cz, spec.angle, spec.radius)
+    const facing = normalizeAngle(spec.angle + Math.PI)
+    seats.push({ position: [x, FLOOR3_HEIGHT, z], facing, kind: spec.kind })
+    boxes.push(spec.kind === 'beanbag' ? rotatedBox(x, z, 0.44, 0.44, 0) : rotatedBox(x, z, 0.45, 0.44, facing))
+  }
+  return {
+    table: style.table,
+    center,
+    ...(sofa ? { sofa } : {}),
+    bounds: unionBoxes(boxes),
+    seats,
+  }
+}
+
+/** The n-th Selesai lounge seat on lantai 3: around one of the five base tables, one seat per
+ * group in turn (alternating front and back-right lounges), seated upright and facing the table.
+ * Past twenty, extra completed workers fill the extra front groups in order without moving anyone
+ * who is already seated. */
+function workerLoungeSeat(index: number): Placement {
+  const clusterIndex = index < LOUNGE_BASE_SEATS ? index % LOUNGE_BASE_COUNT : LOUNGE_BASE_COUNT + Math.floor((index - LOUNGE_BASE_SEATS) / LOUNGE_CLUSTER_SEATS)
+  const slotIndex = index < LOUNGE_BASE_SEATS ? Math.floor(index / LOUNGE_BASE_COUNT) : (index - LOUNGE_BASE_SEATS) % LOUNGE_CLUSTER_SEATS
+  const { position, facing } = workerLoungeClusterAt(clusterIndex).seats[slotIndex % LOUNGE_CLUSTER_SEATS]
+  return { position, facing, seated: true }
 }
 
 /**
@@ -314,15 +495,32 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
       childDesks.push([x, 0, z])
       childWorkSpots.push([x, 0, z - 0.75])
     } else {
-      const [x, , z] = workerDeskAt(overflowCount)
+      const [x, , z] = workerActiveDeskAt(overflowCount)
       overflowCount += 1
       childDesks.push([x, FLOOR3_HEIGHT, z])
       childWorkSpots.push([x, FLOOR3_HEIGHT, z - 0.75])
     }
   }
-  const workerDesks: Vec3[] = Array.from({ length: overflowCount }, (_, index) => workerDeskAt(index))
-  const workerWorkSpots: Vec3[] = workerDesks.map(([x, , z]): Vec3 => [x, FLOOR3_HEIGHT, z - 0.75])
+  // Active overflow desks come first (one per overflow child, in seat order) so the active worker
+  // indices match workerWorkSpots; the twelve empty desks always follow them.
+  const activeWorkerDesks: Vec3[] = Array.from({ length: overflowCount }, (_, index) => workerActiveDeskAt(index))
+  const workerWorkSpots: Vec3[] = activeWorkerDesks.map(([x, , z]): Vec3 => [x, FLOOR3_HEIGHT, z - 0.75])
+  const workerDesks: Vec3[] = [...activeWorkerDesks, ...Array.from({ length: WORKER_FREE_DESKS }, (_, index) => workerSpareDeskAt(index))]
+  const workerLoungeClusters: LoungeCluster[] = Array.from({ length: workerLoungeClusterCount(completedSlots) }, (_, index) => workerLoungeClusterAt(index))
   const workerLoungeSeats: Placement[] = Array.from({ length: completedSlots }, (_, index) => workerLoungeSeat(index))
+  const rugFor = (clusters: LoungeCluster[]) => {
+    const bounds = unionBoxes(clusters.map((cluster) => cluster.bounds))
+    return {
+      minX: bounds.minX - LOUNGE_RUG_PADDING,
+      maxX: bounds.maxX + LOUNGE_RUG_PADDING,
+      minZ: bounds.minZ - LOUNGE_RUG_PADDING,
+      maxZ: bounds.maxZ + LOUNGE_RUG_PADDING,
+    }
+  }
+  const workerLoungeRugs = [
+    rugFor(workerLoungeClusters.filter(({ center: [, z] }) => z > LOUNGE_FRONT_Z)),
+    rugFor(workerLoungeClusters.filter(({ center: [, z] }) => z <= LOUNGE_FRONT_Z)),
+  ]
   const minX = DESK_RIGHT_X - (columns - 1) * DESK_PITCH - 2.3
   const shift = minX - BASE_MIN_X
   const building = { minX, maxX: 9.5, minZ: -5.2, maxZ: 4.2 }
@@ -331,22 +529,41 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
   const kopiBike: Vec3 = [-11.9 + shift, 0, 1.6]
   const sceneMinX = minX - 3.7
   // The camera is framed for the profile building and the game room only, so child counts and
-  // desk assignments never move it. Lantai 3 only grows left when overflow desks or lounge seats
-  // need more columns.
+  // desk assignments never move it. Lantai 3 fills its fixed plate first, then grows left for a
+  // third lounge column and right for extra overflow desk columns.
   const sceneMaxX = Math.max(GAME_ROOM.maxX, BASE_SCENE_MAX_X)
   const scale = (sceneMaxX - sceneMinX) / BASE_SCENE_WIDTH
   const workerFloor = {
     ...WORKER_FLOOR,
-    minX: Math.min(WORKER_FLOOR.minX, ...workerDesks.map(([x]) => x - 1.45), ...workerLoungeSeats.map(({ position: [x] }) => x - 0.85)),
+    minX: Math.min(
+      WORKER_FLOOR.minX,
+      ...workerLoungeRugs.map((rug) => rug.minX - LOUNGE_CLUSTER_MARGIN),
+      ...workerDesks.map(([x]) => x - 0.95 - LOUNGE_CLUSTER_MARGIN),
+    ),
+    maxX: Math.max(
+      WORKER_FLOOR.maxX,
+      ...workerLoungeRugs.map((rug) => rug.maxX + LOUNGE_CLUSTER_MARGIN),
+      ...workerDesks.map(([x]) => x + 0.95 + LOUNGE_CLUSTER_MARGIN),
+    ),
+    minZ: Math.min(
+      WORKER_FLOOR.minZ,
+      ...workerLoungeRugs.map((rug) => rug.minZ - LOUNGE_CLUSTER_MARGIN),
+      ...workerWorkSpots.map(([, , z]) => z - WORKER_DESK_MARGIN),
+    ),
+    maxZ: Math.max(
+      WORKER_FLOOR.maxZ,
+      ...workerLoungeRugs.map((rug) => rug.maxZ + LOUNGE_CLUSTER_MARGIN),
+      ...workerDesks.map(([, , z]) => z + 0.5 + LOUNGE_CLUSTER_MARGIN),
+    ),
   }
   return {
-    deskCount, building, desks, childDesks, childWorkSpots, workerFloor, workerDesks, workerWorkSpots, workerLoungeSeats,
+    deskCount, building, desks, childDesks, childWorkSpots, workerFloor, workerDesks, workerWorkSpots, workerLoungeSeats, workerLoungeClusters, workerLoungeRugs,
     beds, baksoCart, kopiBike,
     sideLaneX: -10.15 + shift,
     gangCenterX: -11.4 + shift,
     camera: { target: [(sceneMinX + sceneMaxX) / 2 - 0.15, 0.6, 0.2], offset: CAMERA_OFFSET_BASE.map((value) => value * scale) as Vec3 },
     // Panning reaches lantai 3 when the worker plate grows, without moving the profile view.
-    pan: { minX: Math.min(sceneMinX - 0.3, workerFloor.minX - 0.4), maxX: Math.max(17, workerFloor.maxX + 0.4), minZ: -7, maxZ: 11 },
+    pan: { minX: Math.min(sceneMinX - 0.3, workerFloor.minX - 0.4), maxX: Math.max(17, workerFloor.maxX + 0.4), minZ: Math.min(-7, workerFloor.minZ - 0.4), maxZ: 11 },
     idleStops: idleStops(building, baksoCart, kopiBike, beds),
     meetingRoom: meetingRoom(building, deskCount),
   }
@@ -396,12 +613,12 @@ export function placementFor(station: OfficeStation, layout: OfficeLayout = DEFA
     // Free profile desks first, then the lantai-3 overflow desks.
     const spot = layout.childWorkSpots[seat]
     if (spot) return { position: [spot[0], spot[1], spot[2]], facing: 0, seated: station.state === 'Working' }
-    const [x, , z] = workerDeskAt(seat)
+    const [x, , z] = workerActiveDeskAt(seat)
     return { position: [x, FLOOR3_HEIGHT, z - 0.75], facing: 0, seated: station.state === 'Working' }
   }
   if (station.room === 'Selesai') {
-    const { position, facing, pose } = workerLoungeSeat(seat)
-    return { position, facing, pose, seated: false, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
+    const { position, facing, seated } = workerLoungeSeat(seat)
+    return { position, facing, seated, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
   }
   if (station.room === 'Lounge') {
     const [x, y, z] = LOUNGE_SEATS[seat % LOUNGE_SEATS.length]
@@ -469,20 +686,38 @@ function upperRoute(from: [number, number], to: [number, number], layout: Office
   return [from, ...toAisle(from), ...toAisle(to).reverse(), to]
 }
 
-/** Waypoints on lantai 3: along the aisle between the overflow desks and the lounge, and up or
- * down the gap between desk columns to reach a chair. */
-function workerRoute(from: [number, number], to: [number, number]): [number, number][] {
-  const gapX = (x: number) => {
-    const column = Math.round((WORKER_DESK_RIGHT_X - x) / WORKER_DESK_PITCH_X)
-    return WORKER_DESK_RIGHT_X - column * WORKER_DESK_PITCH_X - WORKER_DESK_PITCH_X / 2
+/** Waypoints on lantai 3: through the clear cross aisle in front of the desks, around the two
+ * lounge zones, and along the east lane from the stair landing, so agents reach a chair or seat
+ * without cutting through tables or desks. */
+function workerRoute(from: [number, number], to: [number, number], layout: OfficeLayout): [number, number][] {
+  const toAisle = ([x, z]: [number, number]): [number, number][] => {
+    if (Math.abs(z - WORKER_AISLE_Z) <= 0.05) return [[x, WORKER_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
+    const cluster = layout.workerLoungeClusters.find(({ bounds }) => x >= bounds.minX - 0.1 && x <= bounds.maxX + 0.1 && z >= bounds.minZ - 0.1 && z <= bounds.maxZ + 0.1)
+    if (cluster) {
+      const [cx, cz] = cluster.center
+      const frontLounge = cz > LOUNGE_FRONT_Z
+      if (z < cz) {
+        if (frontLounge) return [[x, WORKER_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
+        const backZ = cluster.bounds.minZ - 0.35
+        const laneX = cx < 9 ? WORKER_EAST_LANE_X : WORKER_EAST_EDGE_X
+        return [[x, backZ], [laneX, backZ], [laneX, WORKER_AISLE_Z]]
+      }
+      if (frontLounge) return [[x, WORKER_FRONT_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_FRONT_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
+      return [[x, WORKER_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
+    }
+    if (x < 4.7 && z < 1) {
+      const columns = [...WORKER_SPARE_COLUMNS_X, ...WORKER_ACTIVE_COLUMNS_X]
+      const column = columns.reduce((best, value) => (Math.abs(value - x) < Math.abs(best - x) ? value : best), columns[0])
+      const gapX = column + WORKER_DESK_PITCH_X / 2
+      return [[gapX, z], [gapX, WORKER_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
+    }
+    return [[x, WORKER_AISLE_Z], [WORKER_EAST_LANE_X, WORKER_AISLE_Z]]
   }
-  const toAisle = ([x, z]: [number, number]): [number, number][] => z > WORKER_AISLE_Z + 0.05 ? [[x, WORKER_AISLE_Z]]
-    : z < WORKER_AISLE_Z - 0.05 ? [[gapX(x), z], [gapX(x), WORKER_AISLE_Z]] : []
   return [from, ...toAisle(from), ...toAisle(to).reverse(), to]
 }
 
 const floorRoute = (floor: Floor, from: [number, number], to: [number, number], layout: OfficeLayout): [number, number][] =>
-  floor === 1 ? groundRoute(from, to, layout) : floor === 2 ? upperRoute(from, to, layout) : workerRoute(from, to)
+  floor === 1 ? groundRoute(from, to, layout) : floor === 2 ? upperRoute(from, to, layout) : workerRoute(from, to, layout)
 
 /**
  * Waypoints between any two spots, on any floor (y is the floor height). Changing floors goes by

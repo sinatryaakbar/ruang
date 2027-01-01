@@ -760,6 +760,9 @@ aside.office-panel { background: color-mix(in srgb, var(--surface) 96%, transpar
 /* Child stations and the separately marked completion area. */
 .agent-tag-3d.child-agent-tag { border-color: #79d6bd; background: rgb(20 50 42 / .94); }
 .agent-tag-3d.completed-agent-tag { border-color: #d59a4f; background: rgb(61 47 28 / .94); }
+.lounge-tag { padding: 3px 5px; font: 600 11px/1.25 ui-monospace, monospace; color: #ffe0a8; background: #452e20; }
+.lounge-tag[data-outcome="Completed"] { color: #c2f6dc; background: #163b33; }
+.agent-tag-3d:hover .lounge-tag { outline: 1px solid currentColor; }
 .pixel-room.completed-room { background-image: linear-gradient(90deg, rgb(255 255 255 / .035) 1px, transparent 1px), linear-gradient(rgb(255 255 255 / .035) 1px, transparent 1px), linear-gradient(135deg, #433a2d 0 19%, #2a2823 19% 20%, #353128 20% 100%); }
 .pixel-room.completed-room .room-label { border-bottom-color: #a47a40; }
 .pixel-room.completed-room .room-label span { color: #f2c58a; }
