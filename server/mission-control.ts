@@ -1,5 +1,7 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
+import { collectDelegationChildren, type DelegationChild } from './delegations.js'
+import { hermesRoot } from './folders.js'
 
 const execFile = promisify(execFileCallback)
 const CACHE_MS = 10_000
@@ -36,11 +38,21 @@ export interface ActivitySnapshot { sessions: Source<Session[]>; fetchedAt: stri
 export interface KnowledgeSnapshot { skills: Source<Skill[]>; fetchedAt: string }
 export interface Channel { name: string; status: 'Configured' | 'Connected' }
 export interface ChannelSnapshot { channels: Source<Channel[]>; activeSessions?: number; fetchedAt: string }
-export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown'
-export type OfficeRoom = 'Workspace' | 'Lounge'
+export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown' | 'Completed'
+export type OfficeRoom = 'Workspace' | 'Lounge' | 'Selesai'
 export interface OfficeStation {
-  /** Agent id: the Hermes profile name, or `opencode`. Also the key for its folder and memory. */
+  /** Agent id: Hermes profile/OpenCode id, or namespaced child delegation id. */
   id: string
+  stationType?: 'profile' | 'child'
+  parentProfile?: string
+  parentLabel?: string
+  delegationId?: string
+  delegationIndex?: number
+  parentLocked?: boolean
+  manifestReportedRunning?: boolean
+  completionStatus?: string
+  completedAt?: string
+  goal?: string
   /** Profile lock: `locked` withholds its private data in this browser, `unlocked` is opened with the PIN. */
   privacy?: 'locked' | 'unlocked'
   name: string
@@ -63,7 +75,7 @@ export interface AgentActivitySnapshot { agents: AgentActivity[]; fetchedAt: str
 export interface OfficeSnapshot { stations: OfficeStation[]; summary: OfficeSummary; fetchedAt: string }
 export interface OfficeSummary { declared: number; active: number; idle: number; offline: number; unknown: number; gatewaysReachable: number; gatewaysDeclared: number }
 export interface ExplicitOfficeState { station: OfficeStation['name']; state: 'Working' | 'Reviewing' | 'Collaborating'; expiresAt: string }
-export interface OfficeBuildOptions { now?: string | number; explicitStates?: ExplicitOfficeState[]; agentActivity?: AgentActivitySnapshot }
+export interface OfficeBuildOptions { now?: string | number; explicitStates?: ExplicitOfficeState[]; agentActivity?: AgentActivitySnapshot; delegationChildren?: DelegationChild[] }
 export interface UsageInsights {
   days: number
   sessions: number
@@ -875,13 +887,14 @@ function roomForState(state: OfficeState, index: number): Pick<OfficeStation, 'r
 }
 
 export function buildOfficeSummary(stations: OfficeStation[], runtime: RuntimeSnapshot): OfficeSummary {
+  const profiles = stations.filter((station) => station.stationType !== 'child')
   const gateways = runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.gateway) : []
   return {
-    declared: stations.length,
-    active: stations.filter((station) => ['Working', 'Reviewing', 'Collaborating'].includes(station.state)).length,
-    idle: stations.filter((station) => station.state === 'Idle').length,
-    offline: stations.filter((station) => station.state === 'Offline').length,
-    unknown: stations.filter((station) => station.state === 'Unknown').length,
+    declared: profiles.length,
+    active: profiles.filter((station) => ['Working', 'Reviewing', 'Collaborating'].includes(station.state)).length,
+    idle: profiles.filter((station) => station.state === 'Idle').length,
+    offline: profiles.filter((station) => station.state === 'Offline').length,
+    unknown: profiles.filter((station) => station.state === 'Unknown').length,
     gatewaysReachable: gateways.filter((gateway) => gateway === 'Running').length,
     gatewaysDeclared: gateways.length,
   }
@@ -935,6 +948,7 @@ export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSn
     const liveProvenance = options.agentActivity ? `; live activity (${agent.profile ? `hermes -p ${agent.profile} logs/sessions` : 'agent logs mentioning OpenCode'}, last ${ACTIVITY_WINDOW}): ${!agentActivity || !live.known ? 'unavailable' : live.state !== 'Unknown' ? live.probe?.kind ?? 'active' : 'none'}` : ''
     return {
       id: agent.id,
+      stationType: 'profile',
       name: agent.id,
       role: agent.role,
       ...roomForState(state, index),
@@ -947,7 +961,37 @@ export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSn
       freshness: `Runtime ${runtime.fetchedAt}; Kanban ${board.fetchedAt}; activity ${activity.fetchedAt}${agentActivity ? `; live activity ${agentActivity.fetchedAt}` : ''}`,
     }
   })
-  return { stations, summary: buildOfficeSummary(stations, runtime), fetchedAt }
+  const profiles = runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.name) : []
+  let activeChildSeat = 0
+  let completedChildSeat = 0
+  const children = (options.delegationChildren ?? []).flatMap((child): OfficeStation[] => {
+    const parentProfile = child.parentProfile && (profiles.length === 0 || profiles.includes(child.parentProfile)) ? child.parentProfile : undefined
+    const completed = Boolean(child.completedAt)
+    const parentLabel = parentProfile ?? 'Unknown parent'
+    const activity = completed ? `Finished · ${child.status}` : `Working · ${child.goal}`
+    return [{
+      id: child.id,
+      stationType: 'child',
+      name: child.goal || `Child ${child.index + 1}`,
+      role: `Child agent · ${parentLabel}`,
+      room: completed ? 'Selesai' : 'Workspace',
+      roomPosition: completed ? 'completed-area' : 'child-desk',
+      state: completed ? 'Completed' : 'Working',
+      currentTask: child.goal,
+      recentActivity: completed ? child.completedAt! : 'Manifest status: running (process unverified)',
+      activity,
+      seat: completed ? ++completedChildSeat : ++activeChildSeat,
+      provenance: `${child.provenance}; status reflects manifest/log, not process verification`,
+      freshness: `Started ${child.startedAt}${child.completedAt ? `; completed ${child.completedAt}` : ''}`,
+      parentProfile,
+      parentLabel,
+      delegationId: child.delegationId,
+      delegationIndex: child.index,
+      ...(completed ? { completedAt: child.completedAt, completionStatus: child.status } : { manifestReportedRunning: true }),
+    }]
+  })
+  const allStations = [...stations, ...children]
+  return { stations: allStations, summary: buildOfficeSummary(allStations, runtime), fetchedAt }
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,6 +1050,7 @@ export function getUsage(days: number, now = Date.now()): Promise<UsageSnapshot>
   return (usageSources.get(days as typeof USAGE_PERIODS[number]) ?? usageSources.get(INSIGHT_DAYS)!)(now)
 }
 const logsSource = cachedSource(() => collectLogs(), 5_000)
+const delegationSource = cachedSource(() => collectDelegationChildren(hermesRoot()), CACHE_MS)
 const agentActivitySource = cachedSource(async () => {
   const runtime = await getSnapshot()
   return collectAgentActivity(runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.name) : [])
@@ -1030,8 +1075,8 @@ export async function getTaskDetail(id: string, now = Date.now(), board?: string
 }
 
 export async function getOffice(now = Date.now()): Promise<OfficeSnapshot> {
-  const [runtime, board, activity, agentActivity] = await Promise.all([getSnapshot(now), getTaskBoard(now), getActivity(now), agentActivitySource(now)])
-  return buildOfficeSnapshot(runtime, board, activity, { agentActivity })
+  const [runtime, board, activity, agentActivity, delegationChildren] = await Promise.all([getSnapshot(now), getTaskBoard(now), getActivity(now), agentActivitySource(now), delegationSource(now)])
+  return buildOfficeSnapshot(runtime, board, activity, { agentActivity, delegationChildren })
 }
 
 export async function getDashboard(now = Date.now()): Promise<DashboardSnapshot> {

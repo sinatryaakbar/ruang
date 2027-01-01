@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ActivitySnapshot, RuntimeSnapshot, TaskBoardSnapshot } from './mission-control.js'
 import {
   collectActivity,
   collectCalendar,
@@ -230,6 +231,71 @@ describe('Office snapshot', () => {
 
     expect(active.stations[0].state).toBe('Reviewing')
     expect(expired.stations[0].state).toBe('Working')
+  })
+})
+
+const officeAt = '2026-12-01T12:00:00.000Z'
+const childRuntime: RuntimeSnapshot = { profiles: { availability: 'available', data: [{ name: 'default', model: 'm', gateway: 'Running' }] }, openCode: { availability: 'unavailable', data: 'Unknown' }, fetchedAt: officeAt }
+const childBoard: TaskBoardSnapshot = { tasks: { availability: 'available', data: [] }, fetchedAt: officeAt }
+const childActivity: ActivitySnapshot = { sessions: { availability: 'available', data: [] }, fetchedAt: officeAt }
+
+describe('office delegation stations', () => {
+  it('preserves the parent profile and counts only the profile station in crew metrics', () => {
+    const office = buildOfficeSnapshot(childRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [{ id: 'child:deleg_abcd1234:0', delegationId: 'deleg_abcd1234', index: 0, goal: 'Research delegation UX', status: 'running', startedAt: officeAt, parentProfile: 'default', provenance: 'Hermes live delegation manifest' }],
+    })
+
+    expect(office.stations.map((station) => [station.id, station.stationType, station.room, station.state])).toEqual([
+      ['default', 'profile', 'Lounge', 'Idle'],
+      ['child:deleg_abcd1234:0', 'child', 'Workspace', 'Working'],
+    ])
+    expect(office.summary).toMatchObject({ declared: 1, active: 0, idle: 1, gatewaysReachable: 1, gatewaysDeclared: 1 })
+    expect(buildOfficeSummary(office.stations, childRuntime).declared).toBe(1)
+  })
+
+  it('places terminal outcomes in Selesai without changing profile counts', () => {
+    const office = buildOfficeSnapshot(childRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [{ id: 'child:deleg_abcd1234:0', delegationId: 'deleg_abcd1234', index: 0, goal: 'Review patch', status: 'interrupted', startedAt: officeAt, completedAt: officeAt, parentProfile: 'default', provenance: 'Hermes per-child terminal log record' }],
+    })
+
+    expect(office.stations[1]).toMatchObject({ room: 'Selesai', state: 'Completed', completionStatus: 'interrupted', completedAt: officeAt })
+    expect(office.summary).toMatchObject({ declared: 1, active: 0, idle: 1 })
+  })
+
+  it('does not invent parent attribution when source data does not identify it', () => {
+    const office = buildOfficeSnapshot(childRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [{ id: 'child:deleg_abcd1234:0', delegationId: 'deleg_abcd1234', index: 0, goal: 'Unattributed task', status: 'running', startedAt: officeAt, provenance: 'Hermes live delegation manifest' }],
+    })
+
+    expect(office.stations[1]).toMatchObject({ parentProfile: undefined, parentLabel: 'Unknown parent' })
+  })
+
+  it('assigns unique seats across concurrent delegations with the same child index', () => {
+    const office = buildOfficeSnapshot(childRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [
+        { id: 'child:deleg_first111:0', delegationId: 'deleg_first111', index: 0, goal: 'First child', status: 'running', startedAt: officeAt, parentProfile: 'default', provenance: 'Hermes live delegation manifest' },
+        { id: 'child:deleg_second22:0', delegationId: 'deleg_second22', index: 0, goal: 'Second child', status: 'running', startedAt: officeAt, parentProfile: 'default', provenance: 'Hermes live delegation manifest' },
+        { id: 'child:deleg_done3333:0', delegationId: 'deleg_done3333', index: 0, goal: 'Done one', status: 'completed', startedAt: officeAt, completedAt: officeAt, parentProfile: 'default', provenance: 'Hermes per-child terminal log record' },
+        { id: 'child:deleg_done4444:0', delegationId: 'deleg_done4444', index: 0, goal: 'Done two', status: 'completed', startedAt: officeAt, completedAt: officeAt, parentProfile: 'default', provenance: 'Hermes per-child terminal log record' },
+      ],
+    })
+    const activeSeats = office.stations.filter((station) => station.stationType === 'child' && station.room === 'Workspace').map((station) => station.seat)
+    const completedSeats = office.stations.filter((station) => station.stationType === 'child' && station.room === 'Selesai').map((station) => station.seat)
+    expect(activeSeats).toEqual([1, 2])
+    expect(completedSeats).toEqual([1, 2])
+  })
+
+  it('retains child parentProfile when runtime profiles list is unavailable', () => {
+    const unavailableRuntime: RuntimeSnapshot = { profiles: { availability: 'unavailable', data: [] }, openCode: { availability: 'unavailable', data: 'Unknown' }, fetchedAt: officeAt }
+    const office = buildOfficeSnapshot(unavailableRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [{ id: 'child:deleg_abcd1234:0', delegationId: 'deleg_abcd1234', index: 0, goal: 'Secret child', status: 'running', startedAt: officeAt, parentProfile: 'coder', provenance: 'Hermes live delegation manifest' }],
+    })
+    expect(office.stations[0]).toMatchObject({ parentProfile: 'coder', parentLabel: 'coder' })
   })
 })
 

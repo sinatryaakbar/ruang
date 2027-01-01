@@ -49,7 +49,7 @@ class SceneBoundary extends Component<{ fallback: ReactNode; children: ReactNode
   render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
-const ROOMS: OfficeRoom[] = ['Workspace', 'Lounge']
+const ROOMS: OfficeRoom[] = ['Workspace', 'Lounge', 'Selesai']
 
 /** A pixel character dressed in the colours derived from the agent id. */
 export function PixelCharacter({ agent }: { agent: string }) {
@@ -59,7 +59,9 @@ export function PixelCharacter({ agent }: { agent: string }) {
 }
 
 function officeStateLabel(station: OfficeStation): string {
-  return station.state === 'Idle' ? 'Idle · managed placement' : station.state
+  if (station.state === 'Idle') return 'Idle · managed placement'
+  if (station.state === 'Completed') return station.privacy === 'locked' ? 'Completed' : (station.completionStatus ?? 'Completed')
+  return station.state
 }
 
 /** This agent's tokens over the last 7 days and its rank in the crew (Hermes profiles only). */
@@ -81,7 +83,8 @@ export function OfficeDetail({ station, onClose }: { station: OfficeStation; onC
   const [tab, setTab] = useState<DetailTab>('Overview')
   useEffect(() => { closeRef.current?.focus() }, [])
   const badge = officeStateBadge(station.state)
-  const profile = station.id
+  const isChild = station.stationType === 'child'
+  const profile = isChild ? undefined : station.id
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); return }
     if (event.key !== 'Tab') return
@@ -101,10 +104,10 @@ export function OfficeDetail({ station, onClose }: { station: OfficeStation; onC
       <div className="detail-head"><div className="detail-avatar"><PixelCharacter agent={station.id}/></div><div><p className="eyebrow">STATION DETAIL</p><h2 id="office-detail-title">{station.name}</h2><span className={`badge ${badge.tone}`}>{officeStateLabel(station)}</span>{station.privacy === 'locked' && <span className="badge muted">🔒 Locked</span>}</div></div>
       {profile && <div className="detail-tabs" role="tablist" aria-label={`${station.name} details`}>{DETAIL_TABS.map((item) => <button type="button" role="tab" key={item} aria-selected={tab === item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>)}</div>}
       <div role="tabpanel" aria-label={tab} className="detail-body">
-        {tab === 'Overview' && <>{station.privacy === 'locked' && <p className="file-notice">🔒 {station.name} is locked: its task, activity, memory and files are private. Open the Folder or Memory tab to enter the PIN.</p>}
-          {station.privacy === 'unlocked' && <RelockBar agent={station.id} minutes={15}/>}
+        {tab === 'Overview' && <>{station.privacy === 'locked' && <p className="file-notice">{isChild ? `${station.name.startsWith('🔒') ? station.name : `🔒 ${station.name}`} belongs to a locked parent profile: its task, activity and linkage are private. Unlock the parent agent from its Folder or Memory tab to view details.` : `🔒 ${station.name} is locked: its task, activity, memory and files are private. Open the Folder or Memory tab to enter the PIN.`}</p>}
+          {station.privacy === 'unlocked' && profile && <RelockBar agent={profile} minutes={15}/>}
           {station.activity && <p className="detail-activity">{station.activity}</p>}
-          <dl className="office-detail-grid"><div><dt>Agent type</dt><dd>{station.role}</dd></div>{station.role !== 'OpenCode' && <AgentTokens agent={station.id}/>}<div><dt>Current room</dt><dd>{station.room} / {station.roomPosition}</dd></div><div><dt>Current task</dt><dd>{station.currentTask}</dd></div><div><dt>Recent activity</dt><dd>{station.recentActivity}</dd></div><div><dt>Source / provenance</dt><dd>{station.provenance}</dd></div><div><dt>Freshness</dt><dd>{station.freshness}</dd></div></dl></>}
+          <dl className="office-detail-grid"><div><dt>Agent type</dt><dd>{station.role}</dd></div>{!isChild && station.role !== 'OpenCode' && <AgentTokens agent={station.id}/>}<div><dt>Current room</dt><dd>{station.room} / {station.roomPosition}</dd></div>{isChild && station.parentProfile && <div><dt>Parent profile</dt><dd>{station.parentProfile}</dd></div>}{isChild && !station.parentProfile && <div><dt>Parent profile</dt><dd>{station.parentLabel ?? 'Unknown parent'}</dd></div>}<div><dt>Current task</dt><dd>{station.currentTask}</dd></div>{isChild && station.completionStatus && <div><dt>Outcome</dt><dd>{station.completionStatus}</dd></div>}{isChild && station.completedAt && <div><dt>Completed</dt><dd>{station.completedAt}</dd></div>}<div><dt>Recent activity</dt><dd>{station.recentActivity}</dd></div><div><dt>Source / provenance</dt><dd>{station.provenance}</dd></div><div><dt>Freshness</dt><dd>{station.freshness}</dd></div></dl></>}
         {tab === 'Folder' && profile && <AgentFolder profile={profile}/>}
         {tab === 'Memory' && profile && <AgentMemoryView profile={profile}/>}
       </div>
@@ -158,7 +161,7 @@ export function Office({ dashboard, dashboardPending = false, onNavigate }: { da
   const office = snapshot.status === 'ready' ? snapshot.data : undefined
   const activity = activitySnapshot.status === 'ready' ? activitySnapshot.data : undefined
   const channels = channelsSnapshot.status === 'ready' ? channelsSnapshot.data : undefined
-  const [selectedName, setSelectedName] = useState<OfficeStation['name'] | undefined>()
+  const [selectedId, setSelectedId] = useState<OfficeStation['id'] | undefined>()
   const selectedTrigger = useRef<HTMLElement | null>(null)
   const [chosenRoom, setChosenRoom] = useState<OfficeRoom | undefined>()
   const [view, setView] = useState<OfficeView>(() => typeof window === 'undefined' ? '2d' : storedView())
@@ -174,24 +177,28 @@ export function Office({ dashboard, dashboardPending = false, onNavigate }: { da
     try { window.localStorage.setItem('mc.officeView', next) } catch { /* storage may be blocked */ }
   }
   const show3d = view === '3d' && webgl
-  const select3d = (station: OfficeStation, trigger: HTMLElement | null) => { selectedTrigger.current = trigger; setSelectedName(station.name) }
+  const select3d = (station: OfficeStation, trigger: HTMLElement | null) => { selectedTrigger.current = trigger; setSelectedId(station.id) }
   const counts = Object.fromEntries(ROOMS.map((item) => [item, office?.stations.filter((station) => station.room === item).length ?? 0])) as Record<OfficeRoom, number>
   // Until the viewer picks a room, open wherever the crew currently is.
   const room: OfficeRoom = chosenRoom ?? (counts.Workspace === 0 && counts.Lounge > 0 ? 'Lounge' : 'Workspace')
   const stations = office?.stations.filter((station) => station.room === room) ?? []
-  const selected = office?.stations.find((station) => station.name === selectedName)
+  const selected = office?.stations.find((station) => station.id === selectedId)
   const sessions = activity?.sessions
   const channelSource = channels?.channels
   const closeDetail = () => {
-    setSelectedName(undefined)
+    setSelectedId(undefined)
     selectedTrigger.current?.focus()
   }
   if (snapshot.status === 'pending') return <LoadingState message="Reading office state..."/>
   const hud = hudItems(office, dashboard)
-  // Hot desking: one unlabeled desk per agent.
-  const deskCount = office?.stations.length ?? 0
-  const stationButton2d = (station: OfficeStation) => { const badge = officeStateBadge(station.state); const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state); return <button className={`pixel-station ${station.roomPosition} state-${station.state.toLowerCase()}`} key={station.id} onClick={(event) => { selectedTrigger.current = event.currentTarget; setSelectedName(station.name) }} aria-label={`${station.name}. ${officeStateLabel(station)}${station.activity ? `: ${station.activity}` : ''}. Open station details.`} title={station.activity || officeStateLabel(station)}>{busy && station.activity && <span className="speech" aria-hidden="true">{station.activity}</span>}<span className="pixel-station-name">{station.privacy === 'locked' ? '🔒 ' : ''}{station.name}</span><span className={`badge ${badge.tone}`}>{officeStateLabel(station)}</span>{station.state === 'Unknown' && <span className="neutral-label">NEUTRAL PRESENCE</span>}<PixelCharacter agent={station.id}/></button> }
-  const stationButton = (station: OfficeStation) => { const badge = officeStateBadge(station.state); return <button type="button" className="crew-row" key={station.name} onClick={(event) => { selectedTrigger.current = event.currentTarget; setSelectedName(station.name) }} aria-label={`Details for ${station.name}: ${officeStateLabel(station)}`}><PixelCharacter agent={station.id}/><span><strong>{station.name}</strong><small>{station.activity || station.role}</small></span><span className={`badge ${badge.tone}`}>{station.state}</span></button> }
+  // Profile stations own desks; child stations stay as extra workers, not profile desks.
+  const deskCount = office?.stations.filter((station) => station.stationType !== 'child').length ?? 0
+  const childWorkers = stations.filter((station) => station.stationType === 'child')
+  const profiles = stations.filter((station) => station.stationType !== 'child')
+  const workspaceChildren = childWorkers.filter((station) => station.room === 'Workspace')
+  const stationName = (station: OfficeStation) => station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name
+  const stationButton2d = (station: OfficeStation) => { const badge = officeStateBadge(station.state); const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state); const label = officeStateLabel(station); return <button className={`pixel-station ${station.roomPosition} ${station.stationType === 'child' ? 'child-station' : ''} state-${station.state.toLowerCase()}`} key={station.id} onClick={(event) => { selectedTrigger.current = event.currentTarget; setSelectedId(station.id) }} aria-label={`${station.name}. ${label}${station.activity ? `: ${station.activity}` : ''}. Open station details.`} title={station.activity || label}>{busy && station.activity && <span className="speech" aria-hidden="true">{station.activity}</span>}<span className="pixel-station-name">{stationName(station)}</span><span className={`badge ${badge.tone}`}>{label}</span>{station.state === 'Unknown' && <span className="neutral-label">NEUTRAL PRESENCE</span>}<PixelCharacter agent={station.id}/></button> }
+  const stationButton = (station: OfficeStation) => { const badge = officeStateBadge(station.state); const label = officeStateLabel(station); return <button type="button" className={`crew-row${station.stationType === 'child' ? ' child-row' : ''}`} key={station.id} onClick={(event) => { selectedTrigger.current = event.currentTarget; setSelectedId(station.id) }} aria-label={`Details for ${station.name}: ${label}`}><PixelCharacter agent={station.id}/><span><strong>{stationName(station)}</strong><small>{station.activity || station.role}</small></span><span className={`badge ${badge.tone}`}>{station.state === 'Completed' ? label : station.state}</span></button> }
   return <section className={`office-stage view-${show3d ? '3d' : '2d'}`} aria-label="Visual Office">
     <div className="office-hud" role="list" aria-label="Key statistics">{hud.map((item) => { const body = <><span>{item.label}</span><b>{item.value}</b></>; return <div role="listitem" key={item.label}>{item.page && onNavigate ? <button type="button" className={`hud-chip${item.tone ? ` ${item.tone}` : ''}`} title={item.title ?? `Open ${item.page}`} onClick={() => onNavigate(item.page!)}>{body}</button> : <span className={`hud-chip${item.tone ? ` ${item.tone}` : ''}`} title={item.title}>{body}</span>}</div> })}</div>
     <div className="office-stage-tools">
@@ -201,19 +208,21 @@ export function Office({ dashboard, dashboardPending = false, onNavigate }: { da
     </div>
     <div className="office-canvas">
       {show3d ? <SceneBoundary fallback={<section className="empty-state"><h2>3D view unavailable</h2><p>The 3D office could not start on this device. Switch back to 2D.</p></section>}><Suspense fallback={<LoadingState message="Loading the 3D office..."/>}><Office3D stations={office?.stations ?? []} onSelect={select3d}/></Suspense></SceneBoundary> : <>{view === '3d' && !webgl && <p className="muted office-note">3D needs WebGL, which this browser does not provide. Showing 2D.</p>}<div className="room-tabs" role="tablist" aria-label="Office rooms">{ROOMS.map((item) => <button role="tab" aria-selected={room === item} className={room === item ? 'active' : ''} onClick={() => setChosenRoom(item)} key={item}>{item} <span className="room-count">{counts[item]}</span></button>)}</div>
-        <div className="room-scroll"><section className={`pixel-room flow ${room.toLowerCase()}`} aria-label={`${room} room`}><div className="room-label"><span>{room}</span><small>{room === 'Workspace' ? `${deskCount} HOT DESK${deskCount === 1 ? '' : 'S'} + MEETING ROOM` : 'QUIET BREAK AREA'}</small></div>
+        <div className="room-scroll"><section className={`pixel-room flow ${room.toLowerCase()}${room === 'Selesai' ? ' completed-room' : ''}`} aria-label={`${room} room`}><div className="room-label"><span>{room}</span><small>{room === 'Workspace' ? `${deskCount} HOT DESK${deskCount === 1 ? '' : 'S'} + MEETING ROOM` : room === 'Selesai' ? 'CHILD AGENTS · LAST 24 HOURS' : 'QUIET BREAK AREA'}</small></div>
           {room === 'Workspace' ? <>
             <div className="flow-desks">{Array.from({ length: deskCount }, (_, index) => {
-              const atDesk = stations.find((station) => station.seat === index + 1 && station.roomPosition !== 'meeting-area')
+              const atDesk = profiles.find((station) => station.seat === index + 1 && station.roomPosition !== 'meeting-area')
               return <div className="flow-desk-cell" key={index}>{atDesk && stationButton2d(atDesk)}<div className={`ws-desk${atDesk && atDesk.state !== 'Offline' ? ' occupied' : ''}`} aria-hidden="true"><i/></div></div>
             })}</div>
-            <div className="flow-meeting"><div className="meeting-table" aria-hidden="true"><span>MEETING</span></div><div className="flow-crew">{stations.filter((station) => station.roomPosition === 'meeting-area').map(stationButton2d)}</div></div>
-          </> : <>
+            <div className="flow-meeting"><div className="meeting-table" aria-hidden="true"><span>MEETING</span></div><div className="flow-crew">{profiles.filter((station) => station.roomPosition === 'meeting-area').map(stationButton2d)}</div></div>
+            {workspaceChildren.length > 0 && <div className="flow-children"><div className="flow-children-label">ACTIVE CHILDREN</div><div className="flow-crew child-workers" aria-label="Active child agents">{workspaceChildren.map(stationButton2d)}</div></div>}
+          </> : room === 'Selesai' ? <div className="flow-crew completed-workers" aria-label="Child agents completed in the last 24 hours">{stations.map(stationButton2d)}</div> : <>
             <div className="flow-lounge-props" aria-hidden="true"><div className="pixel-tv"/><div className="lounge-chair"/><div className="lounge-sofa"/><div className="coffee-table"/><div className="lounge-chair"/><div className="pixel-plant"/></div>
             <div className="flow-crew">{stations.map(stationButton2d)}</div>
           </>}
           {room === 'Lounge' && stations.length === 0 && <p className="room-empty">No declared idle presence</p>}
           {room === 'Workspace' && stations.length === 0 && office && <p className="room-empty">Desks are empty · crew is in the Lounge</p>}
+          {room === 'Selesai' && stations.length === 0 && <p className="room-empty">No child agents completed in the last 24 hours</p>}
         </section></div></>}
       {snapshot.status === 'failed' && <section className="empty-state office-failed"><h2>Not Available</h2><p>The office source could not be reached.</p></section>}
     </div>

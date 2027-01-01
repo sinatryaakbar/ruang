@@ -85,6 +85,15 @@ const DESK_RIGHT_X = -2
 const DESK_PITCH = 2.6
 const DESK_ROWS_Z = [-3.5, -1]
 const MIN_DESK_COLUMNS = 3
+/** Active child desks get their own overflow bay right of the game room, on that wing's depth band
+ * and clear of the Selesai courtyard (which starts at z = 1.4). Columns grow to the right so a
+ * child keeps its desk while more children start working. */
+const CHILD_BAY_FIRST_X = 17.2
+const CHILD_BAY_PITCH_X = 2.2
+const CHILD_BAY_ROWS_Z = [0, -2.6, -5.2]
+const CHILD_BAY_MIN_X = 16.1
+const CHILD_BAY_MIN_Z = -6.4
+const CHILD_BAY_MAX_Z = 0.6
 /** The stock building (up to six agents) and the scene width the camera is framed for. */
 const BASE_MIN_X = -9.5
 const BASE_SCENE_WIDTH = 28.7
@@ -101,6 +110,12 @@ export interface OfficeLayout {
   deskCount: number
   building: { minX: number; maxX: number; minZ: number; maxZ: number }
   desks: Vec3[]
+  /** Desks for active child agents, in a separate overflow bay outside the profile desk columns. */
+  childDesks: Vec3[]
+  /** Where active child characters sit (on the bay chairs in front of their desks). */
+  childWorkSpots: Vec3[]
+  /** Footprint of the child work bay: right of the game room, clear of Selesai and the sidewalk. */
+  childBay: { minX: number; maxX: number; minZ: number; maxZ: number }
   /** One bed per agent on lantai 2 (y = FLOOR_HEIGHT). */
   beds: Vec3[]
   /** Walking line up the gang (alley) along the left outside wall, between the wall and the carts. */
@@ -109,6 +124,8 @@ export interface OfficeLayout {
   baksoCart: Vec3
   kopiBike: Vec3
   gangCenterX: number
+  /** Outdoor-style, separately marked completion area for children retained for 24h. */
+  completionArea: { minX: number; maxX: number; minZ: number; maxZ: number }
   /** Meeting room in the front of the workspace: a long table (x1..x2) with a TV on a stand at its left end and a whiteboard at its right. */
   meetingRoom: { minX: number; maxX: number; minZ: number; maxZ: number; table: { x1: number; x2: number; z: number }; tv: Vec3; whiteboard: Vec3; seats: Placement[] }
   camera: { target: Vec3; offset: Vec3 }
@@ -155,9 +172,45 @@ function idleStops(building: OfficeLayout['building'], baksoCart: Vec3, kopiBike
   ]
 }
 
+export interface CourtyardRect { minX: number; maxX: number; minZ: number; maxZ: number }
+export interface CompletionSegments {
+  floors: CourtyardRect[]
+  curbs: CourtyardRect[]
+  sign: CourtyardRect & { x: number; z: number; width: number; depth: number }
+}
+
+/**
+ * Selesai courtyard geometry, split around the flagpole so the pole's base is never floored,
+ * curbed, or signed. Up to nine completed children keep one compact pad `[10.2, 15.6]`; more
+ * than nine add a second pad starting at `17.0`, leaving `[15.6, 17.0]` clear around
+ * `FLAG = [16.4, 0, 2.6]` (pedestal radius 0.35). The sign always sits on the primary pad.
+ */
+export function completionSegments(area: OfficeLayout['completionArea']): CompletionSegments {
+  const PRIMARY_MAX_X = 15.6
+  const SECONDARY_MIN_X = 17.0
+  const SIGN = { x: (10.2 + PRIMARY_MAX_X) / 2, width: 3.2, depth: 0.62, z: area.minZ + 0.22 }
+  const floors: CourtyardRect[] = [{ minX: area.minX, maxX: Math.min(PRIMARY_MAX_X, area.maxX), minZ: area.minZ, maxZ: area.maxZ }]
+  if (area.maxX > PRIMARY_MAX_X) floors.push({ minX: SECONDARY_MIN_X, maxX: area.maxX, minZ: area.minZ, maxZ: area.maxZ })
+  const curbs: CourtyardRect[] = floors.map((floor) => ({ minX: floor.minX, maxX: floor.maxX, minZ: floor.minZ, maxZ: floor.minZ }))
+  const sign = { minX: SIGN.x - SIGN.width / 2, maxX: SIGN.x + SIGN.width / 2, minZ: SIGN.z - SIGN.depth / 2, maxZ: SIGN.z + SIGN.depth / 2, ...SIGN }
+  return { floors, curbs, sign }
+}
+
+/**
+ * Trees dotted around the grounds as `[x, z, size]`; the three in the gang follow the building.
+ * Kept out of the office's pads: the Selesai courtyard and the child work bay.
+ */
+export function trees(layout: Pick<OfficeLayout, 'building'>): [number, number, number][] {
+  const shift = layout.building.minX + 9.5
+  return [[-12.8 + shift, -7.4, 1.3], [13.5, -7.2, 1.2], [-14.8 + shift, 2.6, 1.1], [18.6, 4.8, 1.3], [-10.5 + shift, 7.5, 1], [12, 8, 1.1], [-2, -8.5, 1.2], [6, -8, 1.1]]
+}
+
 /** The office for a given number of agents: one desk each, and a building wide enough for them. */
-export function createLayout(agentCount: number): OfficeLayout {
+export function createLayout(agentCount: number, childCount = 0, completedCount = 0): OfficeLayout {
   const deskCount = Math.max(1, agentCount)
+  const extraWorkSlots = Math.max(0, Math.floor(childCount))
+  // Only the profile crew shapes the building: adding or finishing child workers never widens the
+  // desk columns, so profile desks, beds, the meeting room and the camera stay put.
   const columns = Math.max(MIN_DESK_COLUMNS, Math.ceil(deskCount / DESK_ROWS_Z.length))
   // The back row fills first (right to left), then the front row.
   const desks: Vec3[] = Array.from({ length: deskCount }, (_, index) => {
@@ -165,20 +218,41 @@ export function createLayout(agentCount: number): OfficeLayout {
     const column = row === 0 ? index : index - columns
     return [DESK_RIGHT_X - column * DESK_PITCH, 0, DESK_ROWS_Z[row]]
   })
+  // Children work from their own bay, column by column (front row first), so an active child keeps
+  // its desk while more children start working.
+  const childColumns = Math.max(1, Math.ceil(extraWorkSlots / CHILD_BAY_ROWS_Z.length))
+  const childBay = { minX: CHILD_BAY_MIN_X, maxX: CHILD_BAY_FIRST_X + (childColumns - 1) * CHILD_BAY_PITCH_X + 1.15, minZ: CHILD_BAY_MIN_Z, maxZ: CHILD_BAY_MAX_Z }
+  const childDesks: Vec3[] = Array.from({ length: extraWorkSlots }, (_, index) => [
+    CHILD_BAY_FIRST_X + Math.floor(index / CHILD_BAY_ROWS_Z.length) * CHILD_BAY_PITCH_X,
+    0,
+    CHILD_BAY_ROWS_Z[index % CHILD_BAY_ROWS_Z.length],
+  ])
   const minX = DESK_RIGHT_X - (columns - 1) * DESK_PITCH - 2.3
   const shift = minX - BASE_MIN_X
   const building = { minX, maxX: 9.5, minZ: -5.2, maxZ: 4.2 }
   const beds: Vec3[] = desks.map(([x], index) => [x, FLOOR_HEIGHT, BED_ROWS_Z[index < columns ? 0 : 1]])
+  const childWorkSpots: Vec3[] = childDesks.map(([x, , z]) => [x, 0, z - 0.75])
   const baksoCart: Vec3 = [-11.9 + shift, 0, -2.3]
   const kopiBike: Vec3 = [-11.9 + shift, 0, 1.6]
   const sceneMinX = minX - 3.7
-  const scale = (GAME_ROOM.maxX - sceneMinX) / BASE_SCENE_WIDTH
+  // Place Selesai outside the right front yard, clear of the sidewalk (z = 4.6..9.6), road (z >= 9.6),
+  // entrance path (x = 4.9..6.7), and flag pole (x = 16.4, z = 2.6; base radius = 0.35).
+  // When more than 9 completed children are retained, place extra columns starting past the
+  // flag pole (x >= 17.6) while keeping clear of the sidewalk (maxZ = 4.4) and game room (minZ = 1.4 > GAME_ROOM.maxZ = 0.6).
+  const completedSlots = Math.max(0, Math.floor(completedCount))
+  const completionColumns = Math.max(3, Math.ceil(completedSlots / 3))
+  const completionMaxX = completionColumns > 3 ? 18.4 + (completionColumns - 4) * 1.6 : 15.6
+  const completionArea = { minX: 10.2, maxX: completionMaxX, minZ: 1.4, maxZ: 4.4 }
+  const sceneMaxX = Math.max(GAME_ROOM.maxX, completionArea.maxX + 0.9)
+  const scale = (sceneMaxX - sceneMinX) / BASE_SCENE_WIDTH
   return {
-    deskCount, building, desks, beds, baksoCart, kopiBike,
+    deskCount, building, desks, childDesks, childWorkSpots, childBay, beds, baksoCart, kopiBike,
     sideLaneX: -10.15 + shift,
     gangCenterX: -11.4 + shift,
-    camera: { target: [(sceneMinX + GAME_ROOM.maxX) / 2 - 0.15, 0.6, 0.2], offset: CAMERA_OFFSET_BASE.map((value) => value * scale) as Vec3 },
-    pan: { minX: sceneMinX - 0.3, maxX: 17, minZ: -7, maxZ: 11 },
+    completionArea,
+    camera: { target: [(sceneMinX + sceneMaxX) / 2 - 0.15, 0.6, 0.2], offset: CAMERA_OFFSET_BASE.map((value) => value * scale) as Vec3 },
+    // Panning follows the child bay and Selesai so both stay reachable without moving the profile view.
+    pan: { minX: sceneMinX - 0.3, maxX: Math.max(17, completionArea.maxX + 1.4, extraWorkSlots > 0 ? childBay.maxX + 1.4 : 0), minZ: -7, maxZ: 11 },
     idleStops: idleStops(building, baksoCart, kopiBike, beds),
     meetingRoom: meetingRoom(building, deskCount),
   }
@@ -224,6 +298,23 @@ export function meetingSeat(index: number, layout: OfficeLayout = DEFAULT_LAYOUT
  */
 export function placementFor(station: OfficeStation, layout: OfficeLayout = DEFAULT_LAYOUT, meetingIndex = 0): Placement {
   const seat = Math.max(station.seat, 1) - 1
+  if (station.stationType === 'child' && station.room === 'Workspace') {
+    const spots = layout.childWorkSpots.length > 0 ? layout.childWorkSpots : layout.desks
+    const [x, y, z] = spots[seat % spots.length]
+    return { position: [x, y, z], facing: 0, seated: station.state === 'Working' }
+  }
+  if (station.room === 'Selesai') {
+    const rows = 3
+    const column = Math.floor(seat / rows)
+    const row = seat % rows
+    const spanX = layout.completionArea.maxX - layout.completionArea.minX
+    const spanZ = layout.completionArea.maxZ - layout.completionArea.minZ
+    // Skip column 3 (x = 15.9) where the flag pole stands at [16.4, 0, 2.6], resuming at x = 17.6.
+    const columnX = column < 3 ? layout.completionArea.minX + 0.9 + column * 1.6 : 17.6 + (column - 3) * 1.6
+    const x = Math.min(columnX, layout.completionArea.minX + spanX - 0.8)
+    const z = Math.min(layout.completionArea.minZ + 1.0 + row * 0.9, layout.completionArea.minZ + spanZ - 0.4)
+    return { position: [x, 0, z], facing: Math.PI, seated: false, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
+  }
   if (station.room === 'Lounge') {
     const [x, y, z] = LOUNGE_SEATS[seat % LOUNGE_SEATS.length]
     return { position: [x, y, z], facing: LOUNGE_FACING[seat % LOUNGE_SEATS.length], seated: true }
@@ -377,6 +468,12 @@ export function idleStop(seat: number, time: number, layout: OfficeLayout = DEFA
 export function clampTarget(x: number, z: number, bounds: OfficeLayout['pan'] = DEFAULT_LAYOUT.pan): [number, number] {
   return [Math.min(Math.max(x, bounds.minX), bounds.maxX), Math.min(Math.max(z, bounds.minZ), bounds.maxZ)]
 }
+
+/**
+ * Identity of the 3D orbit controls: only the profile crew remounts them, so children starting or
+ * finishing leave the user's camera position and orientation alone.
+ */
+export const controlsKey = (layout: OfficeLayout) => `${layout.deskCount}`
 
 /** The stock office (three agents), for callers that do not know the crew size. */
 export const DEFAULT_LAYOUT = createLayout(3)

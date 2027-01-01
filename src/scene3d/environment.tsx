@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
-import { ARCADES, BALCONY, BALCONY_DOOR, BALCONY_TABLE, BATHROOM, BEANBAGS, CARROM, COFFEE_TABLE, ENTRANCE_X, FLAG, FLOOR_HEIGHT, type Floor as FloorNumber, GAME_DOOR, GAME_ROOM, GAME_TV, HAMMOCK, LESEHAN_TABLE, LOUNGE_PARTITION_END_Z, MEETING_DOOR_X, PARTITION_X, PING_PONG, SOFA, STAIRS, STALL_ROTATION, type OfficeLayout, TV, type Vec3 } from '../office3d-layout.ts'
+import { ARCADES, BALCONY, BALCONY_DOOR, BALCONY_TABLE, BATHROOM, BEANBAGS, CARROM, COFFEE_TABLE, completionSegments, ENTRANCE_X, FLAG, FLOOR_HEIGHT, type Floor as FloorNumber, GAME_DOOR, GAME_ROOM, GAME_TV, HAMMOCK, LESEHAN_TABLE, LOUNGE_PARTITION_END_Z, MEETING_DOOR_X, PARTITION_X, PING_PONG, SOFA, STAIRS, STALL_ROTATION, trees, type OfficeLayout, TV, type Vec3 } from '../office3d-layout.ts'
 import { AcOutdoorUnit, AirConditioner, ArcadeCabinet, Armchair, BathroomFittings, Beanbag, Bed, Bookshelf, CarromTable, ClothesLine, CoffeeTable, FlagPole, FloorCushion, Fridge, GalonDispenser, Gerobak, Hammock, KopiSepeda, LongTable, LowTable, Nightstand, OfficeChair, OfficeLight, PantryCounter, PingPongTable, Plant, Railing, RattanChair, RBox, SideTable, Sofa, Staircase, StreetLamp, StringLights, Television, Tree, Vendor, WallClock, Wardrobe, WaterTank, Whiteboard } from './props.tsx'
-import { asphalt, carpet, grass, pavingStones, tileFloor, woodFloor } from './textures.ts'
+import { asphalt, carpet, grass, pavingStones, signTexture, tileFloor, woodFloor } from './textures.ts'
 
 // The building (floors, walls, windows, furniture) and its surroundings (yard, sidewalk,
 // street food, the flag and the road). In the evening (dark theme) the lamps come on. Walls facing the camera are kept low, like a
@@ -120,8 +120,8 @@ function Building({ night, layout }: { night: boolean; layout: OfficeLayout }) {
     <AirConditioner position={[-5.3, 2.3, minZ + 0.125]}/>
     <AirConditioner position={[TV[0], 2.3, minZ + 0.125]}/>
     <AirConditioner position={[minX + 0.125, 2.3, 2.6]} rotation={Math.PI / 2}/>
-    {/* Office lights: suspended cool-white LED bars */}
-    {[...layout.desks.map(([x, , z]): Vec3 => [x, 2.4, z + 0.2]),  [(layout.meetingRoom.table.x1 + layout.meetingRoom.table.x2) / 2, 2.4, layout.meetingRoom.table.z] as Vec3, [COFFEE_TABLE[0], 2.4, COFFEE_TABLE[2] + 0.4] as Vec3, [8.2, 2.4, 1.2] as Vec3].map((position) => <OfficeLight key={position.join(',')} position={position} night={night}/>)}
+    {/* Office lights: suspended cool-white LED bars (the child bay has its own, in Outdoors) */}
+    {[...layout.desks.map(([x, , z]): Vec3 => [x, 2.4, z + 0.2]), [(layout.meetingRoom.table.x1 + layout.meetingRoom.table.x2) / 2, 2.4, layout.meetingRoom.table.z] as Vec3, [COFFEE_TABLE[0], 2.4, COFFEE_TABLE[2] + 0.4] as Vec3, [8.2, 2.4, 1.2] as Vec3].map((position) => <OfficeLight key={position.join(',')} position={position} night={night}/>)}
     <Stairs/>
     <GameRoom night={night}/>
   </group>
@@ -283,6 +283,27 @@ function UpperFloor({ night, layout }: { night: boolean; layout: OfficeLayout })
   </group>
 }
 
+/**
+ * Active child agents' overflow work bay: its own marked pad right of the game room, with the
+ * bay desks' lights hanging over it. The pad, its curbs and lights all follow `layout.childBay`,
+ * so they stay clear of the Selesai courtyard, the flagpole and the sidewalk.
+ */
+function ChildBay({ night, layout }: { night: boolean; layout: OfficeLayout }) {
+  const { minX, maxX, minZ, maxZ } = layout.childBay
+  const pad = useMemo(() => carpet('#4a4670', [3, 3]), [])
+  const edges: [number, number, number, number][] = [
+    [(minX + maxX) / 2, minZ, maxX - minX, 0.12],
+    [(minX + maxX) / 2, maxZ, maxX - minX, 0.12],
+    [minX, (minZ + maxZ) / 2, 0.12, maxZ - minZ],
+    [maxX, (minZ + maxZ) / 2, 0.12, maxZ - minZ],
+  ]
+  return <group>
+    <Floor position={[(minX + maxX) / 2, 0.003, (minZ + maxZ) / 2]} size={[maxX - minX, maxZ - minZ]} map={pad} roughness={0.9}/>
+    {edges.map(([x, z, sizeX, sizeZ]) => <RBox key={`${x},${z}`} position={[x, 0.04, z]} size={[sizeX, 0.06, sizeZ]} radius={0.01} color="#5b5230" shadow={false}/>)}
+    {layout.childDesks.map(([x, , z], index) => <OfficeLight key={index} position={[x, 2.4, z + 0.2]} night={night}/>)}
+  </group>
+}
+
 function Outdoors({ night, layout }: { night: boolean; layout: OfficeLayout }) {
   // How far the building grew to the left for a larger crew; the grounds grow with it.
   const shift = layout.building.minX + 9.5
@@ -290,12 +311,21 @@ function Outdoors({ night, layout }: { night: boolean; layout: OfficeLayout }) {
   const road = useMemo(() => asphalt([8, 1]), [])
   const sidewalk = useMemo(() => pavingStones([14, 2]), [])
   const gang = useMemo(() => pavingStones([2, 5]), [])
+  const completionFloor = useMemo(() => carpet('#5b7c8c', [2, 2]), [])
+  const courtyard = completionSegments(layout.completionArea)
+
   return <group>
     <Floor position={[shift / 2, -0.02, 2]} size={[60 - shift, 44]} map={lawn} roughness={1}/>
     <Floor position={[shift / 2, -0.005, 7.1]} size={[34 - shift, 5]} map={sidewalk} roughness={0.9}/>
     <Floor position={[shift / 2, -0.01, 12.1]} size={[60 - shift, 5]} map={road} roughness={0.95}/>
     {/* Path from the entrance to the sidewalk */}
     <Floor position={[5.8, 0, 4.7]} size={[1.8, 1]} map={sidewalk}/>
+    {/* Selesai area: a marked outdoor courtyard for recently settled child workers, split around the flagpole. */}
+    {courtyard.floors.map((segment) => <Floor key={`${segment.minX},${segment.maxX}`} position={[(segment.minX + segment.maxX) / 2, 0.002, (segment.minZ + segment.maxZ) / 2]} size={[segment.maxX - segment.minX, segment.maxZ - segment.minZ]} map={completionFloor}/>)}
+    {courtyard.curbs.map((segment) => <RBox key={`curb-${segment.minX}`} position={[(segment.minX + segment.maxX) / 2, 0.04, segment.minZ]} size={[segment.maxX - segment.minX, 0.06, 0.12]} radius={0.01} color="#6b5230" shadow={false}/>)}
+    <mesh position={[courtyard.sign.x, 0.12, courtyard.sign.z]} rotation={[-Math.PI / 2, 0, 0]}><planeGeometry args={[courtyard.sign.width, courtyard.sign.depth]}/><meshBasicMaterial map={signTexture('SELESAI', '#6b5230', '#f2c58a')} transparent/></mesh>
+    {/* Child work bay: active child desks, chairs and lights sit together in their own yard. */}
+    {layout.childDesks.length > 0 && <ChildBay night={night} layout={layout}/>}
     {/* Merah Putih by the entrance */}
     <FlagPole position={FLAG}/>
     {/* The gang (alley) left of the building, with the street food out of the main view */}
@@ -313,7 +343,7 @@ function Outdoors({ night, layout }: { night: boolean; layout: OfficeLayout }) {
     <AcOutdoorUnit position={[TV[0] - 1.6, 0, layout.building.minZ - 0.45]} rotation={Math.PI}/>
     <StreetLamp position={[-8, 0, 9.3]} night={night}/>
     <StreetLamp position={[4, 0, 9.3]} night={night}/>
-    {[[-12.8 + shift, -7.4, 1.3], [13.5, -7.2, 1.2], [-14.8 + shift, 2.6, 1.1], [18.6, 4.8, 1.3], [-10.5 + shift, 7.5, 1], [12, 8, 1.1], [-2, -8.5, 1.2], [6, -8, 1.1]].map(([x, z, size]) => <Tree key={`${x}${z}`} position={[x, 0, z]} size={size}/>)}
+    {trees(layout).map(([x, z, size]) => <Tree key={`${x}${z}`} position={[x, 0, z]} size={size}/>)}
   </group>
 }
 

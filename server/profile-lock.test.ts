@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Throttle } from './access.js'
 import type { MemorySnapshot } from './memory.js'
 import type { CalendarSnapshot, LogsSnapshot, OfficeSnapshot, OfficeStation, TaskBoardSnapshot } from './mission-control.js'
-import { PRIVATE_JOB, PRIVATE_TASK, redactCalendar, redactLogs, redactMemory, redactOffice, redactTasks } from './privacy.js'
+import { PRIVATE_CHILD, PRIVATE_JOB, PRIVATE_TASK, redactCalendar, redactLogs, redactMemory, redactOffice, redactTasks } from './privacy.js'
 import { installProfileLock, isHidden, issueUnlock, ProfileLockStore, unlockedAgents, UNLOCK_MS, type Privacy } from './profile-lock.js'
 
 const PIN = '482916'
@@ -41,7 +41,6 @@ describe('profile lock', () => {
     const saved = await readFile(join(dir, 'profile-lock.json'), 'utf8')
     expect(saved).not.toContain(PIN)
     expect((await stat(join(dir, 'profile-lock.json'))).mode & 0o777).toBe(0o600)
-    // A second setup cannot replace the PIN without the current one.
     expect((await post('setup', { pin: '111111', agents: [] })).status).toBe(409)
   })
 
@@ -59,7 +58,6 @@ describe('profile lock', () => {
     expect((await who(both)).hidden).toEqual([])
     const relocked = cookieOf(await post('lock', { agent: 'coder' }, both))
     expect((await who(relocked)).hidden).toEqual(['coder'])
-    // Another browser (no cookie) still sees both locked.
     expect((await who()).hidden).toEqual(['coder', 'research'])
   })
 
@@ -120,6 +118,151 @@ describe('private data of locked agents', () => {
     expect(coder.provenance).toBe('🔒 Private (profile lock)')
     expect(writer).toMatchObject({ privacy: 'unlocked', currentTask: 'Secret plan' })
     expect(research.privacy).toBeUndefined()
+  })
+
+  it('redacts each child goal, timing, outcome, and parent linkage when its parent profile is locked or unattributed while locks exist', () => {
+    const parent = station('coder', { stationType: 'profile' })
+    const child = station('child:deleg_secret:0', {
+      stationType: 'child', parentProfile: 'coder', parentLabel: 'coder', delegationId: 'deleg_secret', delegationIndex: 0,
+      name: 'Secret child goal', currentTask: 'Secret child goal', activity: 'Working · Secret child goal', role: 'Child agent · coder',
+      manifestReportedRunning: true, freshness: 'Started 2026-12-01T10:00:00.000Z', goal: 'Secret child goal',
+    })
+    const completedChild = station('child:deleg_secret:1', {
+      stationType: 'child', parentProfile: 'coder', parentLabel: 'coder', delegationId: 'deleg_secret', delegationIndex: 1,
+      room: 'Selesai', roomPosition: 'completed-area', state: 'Completed',
+      name: 'Secret completed goal', currentTask: 'Secret completed goal', activity: 'Finished · failed',
+      role: 'Child agent · coder', completionStatus: 'failed', completedAt: '2026-12-01T11:30:00.000Z',
+      freshness: 'Started 2026-12-01T10:00:00.000Z; completed 2026-12-01T11:30:00.000Z',
+    })
+    const unknownChild = station('child:deleg_unknown:0', {
+      stationType: 'child', parentProfile: undefined, parentLabel: 'Unknown parent', delegationId: 'deleg_unknown', delegationIndex: 0,
+      room: 'Selesai', roomPosition: 'completed-area', state: 'Completed',
+      name: 'Unknown parent secret', currentTask: 'Unknown parent secret', activity: 'Finished · interrupted',
+      role: 'Child agent · Unknown parent', completionStatus: 'interrupted', completedAt: '2026-12-01T11:45:00.000Z',
+      freshness: 'Started 2026-12-01T10:00:00.000Z; completed 2026-12-01T11:45:00.000Z',
+    })
+    const office: OfficeSnapshot = { stations: [parent, child, completedChild, unknownChild, station('writer')], summary: { declared: 2, active: 1, idle: 1, offline: 0, unknown: 0, gatewaysReachable: 0, gatewaysDeclared: 0 }, fetchedAt: '' }
+    const [lockedParent, lockedChild, lockedCompletedChild, redactedUnknownChild, writer] = redactOffice(office, privacy).stations
+
+    expect(lockedParent).toMatchObject({ id: 'coder', stationType: 'profile', privacy: 'locked' })
+    expect(lockedChild).toMatchObject({ stationType: 'child', privacy: 'locked', name: PRIVATE_CHILD, parentLabel: '🔒 Private parent', currentTask: '🔒 Private', freshness: '🔒 Private', parentLocked: true })
+    expect(JSON.stringify(lockedChild)).not.toContain('Secret child goal')
+    expect(JSON.stringify(lockedChild)).not.toContain('deleg_secret')
+    expect(JSON.stringify(lockedChild)).not.toContain('coder')
+    expect(JSON.stringify(lockedChild)).not.toContain('2026-12-01T10:00:00.000Z')
+    expect(lockedChild.manifestReportedRunning).toBeUndefined()
+    expect(lockedChild.id).toBe('child:private:0')
+
+    expect(lockedCompletedChild).toMatchObject({ id: 'child:private:1', stationType: 'child', privacy: 'locked', name: PRIVATE_CHILD, currentTask: '🔒 Private', freshness: '🔒 Private' })
+    expect(lockedCompletedChild.completedAt).toBeUndefined()
+    expect(lockedCompletedChild.completionStatus).toBeUndefined()
+    expect(JSON.stringify(lockedCompletedChild)).not.toContain('2026-12-01T11:30:00.000Z')
+    expect(JSON.stringify(lockedCompletedChild)).not.toContain('failed')
+
+    expect(redactedUnknownChild).toMatchObject({ id: 'child:private:2', stationType: 'child', privacy: 'locked', name: PRIVATE_CHILD, currentTask: '🔒 Private', freshness: '🔒 Private' })
+    expect(redactedUnknownChild.completedAt).toBeUndefined()
+    expect(redactedUnknownChild.completionStatus).toBeUndefined()
+    expect(JSON.stringify(redactedUnknownChild)).not.toContain('Unknown parent secret')
+    expect(JSON.stringify(redactedUnknownChild)).not.toContain('interrupted')
+    expect(JSON.stringify(redactedUnknownChild)).not.toContain('2026-12-01T11:45:00.000Z')
+    expect(writer.currentTask).toBe('Secret plan')
+    expect(isHidden({ hidden: new Set(), locked: new Set(), all: true }, undefined)).toBe(true)
+  })
+
+  it('places locked child stations without leaking parent attribution, completionStatus, goal, or timing in 3D or 2D views', () => {
+    const office: OfficeSnapshot = {
+      stations: [
+        station('coder', { stationType: 'profile' }),
+        station('child:deleg_z:0', {
+          stationType: 'child', parentProfile: 'coder', parentLabel: 'coder',
+          room: 'Selesai', roomPosition: 'completed-area', state: 'Completed',
+          name: 'Confidential report', currentTask: 'Confidential report', activity: 'Finished · failed',
+          completionStatus: 'failed', completedAt: '2026-12-01T11:11:11.000Z', freshness: 'Started 2026-12-01T10:00:00.000Z',
+        }),
+      ],
+      summary: { declared: 1, active: 1, idle: 0, offline: 0, unknown: 0, gatewaysReachable: 0, gatewaysDeclared: 0 },
+      fetchedAt: '',
+    }
+    const redacted = redactOffice(office, privacy)
+    const redactedChild = redacted.stations[1]
+    expect(redactedChild.completedAt).toBeUndefined()
+    expect(redactedChild.completionStatus).toBeUndefined()
+    expect(redactedChild.parentLocked).toBe(true)
+    expect(redactedChild.parentProfile).toBeUndefined()
+    expect(JSON.stringify(redactedChild)).not.toContain('Confidential report')
+    expect(JSON.stringify(redactedChild)).not.toContain('2026-12-01T11:11:11.000Z')
+    expect(JSON.stringify(redactedChild)).not.toContain('failed')
+    expect(JSON.stringify(redactedChild)).not.toContain('coder')
+  })
+
+  it('assigns unique seats per room across mixed locked and unlocked child pairs while redacting locked metadata', () => {
+    const office: OfficeSnapshot = {
+      stations: [
+        station('coder', { stationType: 'profile' }),
+        station('writer', { stationType: 'profile' }),
+        station('child:deleg_open:0', {
+          stationType: 'child', parentProfile: 'writer', parentLabel: 'writer', delegationId: 'deleg_open', delegationIndex: 0,
+          room: 'Workspace', roomPosition: 'child-desk', state: 'Working', seat: 1,
+          name: 'Open active goal', currentTask: 'Open active goal', activity: 'Working · Open active goal',
+          role: 'Child agent · writer', manifestReportedRunning: true, freshness: 'Started 2026-12-01T09:00:00.000Z', goal: 'Open active goal',
+        }),
+        station('child:deleg_secret:0', {
+          stationType: 'child', parentProfile: 'coder', parentLabel: 'coder', delegationId: 'deleg_secret', delegationIndex: 0,
+          room: 'Workspace', roomPosition: 'child-desk', state: 'Working', seat: 1,
+          name: 'Secret active goal', currentTask: 'Secret active goal', activity: 'Working · Secret active goal',
+          role: 'Child agent · coder', manifestReportedRunning: true, freshness: 'Started 2026-12-01T10:00:00.000Z', goal: 'Secret active goal',
+        }),
+        station('child:deleg_secret:1', {
+          stationType: 'child', parentProfile: 'coder', parentLabel: 'coder', delegationId: 'deleg_secret', delegationIndex: 1,
+          room: 'Selesai', roomPosition: 'completed-area', state: 'Completed', seat: 1,
+          name: 'Secret done goal', currentTask: 'Secret done goal', activity: 'Finished · failed',
+          role: 'Child agent · coder', completionStatus: 'failed', completedAt: '2026-12-01T11:30:00.000Z',
+          freshness: 'Started 2026-12-01T10:00:00.000Z; completed 2026-12-01T11:30:00.000Z', goal: 'Secret done goal',
+        }),
+        station('child:deleg_open:1', {
+          stationType: 'child', parentProfile: 'writer', parentLabel: 'writer', delegationId: 'deleg_open', delegationIndex: 1,
+          room: 'Selesai', roomPosition: 'completed-area', state: 'Completed', seat: 1,
+          name: 'Open done goal', currentTask: 'Open done goal', activity: 'Finished · completed',
+          role: 'Child agent · writer', completionStatus: 'completed', completedAt: '2026-12-01T11:35:00.000Z',
+          freshness: 'Started 2026-12-01T09:00:00.000Z; completed 2026-12-01T11:35:00.000Z', goal: 'Open done goal',
+        }),
+      ],
+      summary: { declared: 2, active: 2, idle: 0, offline: 0, unknown: 0, gatewaysReachable: 0, gatewaysDeclared: 0 },
+      fetchedAt: '',
+    }
+    const children = redactOffice(office, privacy).stations.filter((s) => s.stationType === 'child')
+    const [openActive, lockedActive, lockedDone, openDone] = children
+    const activeSeats = children.filter((s) => s.room === 'Workspace').map((s) => s.seat)
+    const completedSeats = children.filter((s) => s.room === 'Selesai').map((s) => s.seat)
+
+    expect(activeSeats).toEqual([1, 2])
+    expect(new Set(activeSeats).size).toBe(2)
+    expect(completedSeats).toEqual([1, 2])
+    expect(new Set(completedSeats).size).toBe(2)
+
+    expect(openActive).toMatchObject({ id: 'child:deleg_open:0', name: 'Open active goal', parentProfile: 'writer', seat: 1 })
+    expect(openDone).toMatchObject({ id: 'child:deleg_open:1', name: 'Open done goal', parentProfile: 'writer', seat: 2 })
+
+    expect(lockedActive).toMatchObject({ id: 'child:private:0', name: PRIVATE_CHILD, parentLabel: '🔒 Private parent', currentTask: '🔒 Private', freshness: '🔒 Private', parentLocked: true, privacy: 'locked', seat: 2 })
+    expect(lockedActive.parentProfile).toBeUndefined()
+    expect(lockedActive.delegationId).toBeUndefined()
+    expect(lockedActive.goal).toBeUndefined()
+    expect(JSON.stringify(lockedActive)).not.toContain('Secret active goal')
+    expect(JSON.stringify(lockedActive)).not.toContain('deleg_secret')
+    expect(JSON.stringify(lockedActive)).not.toContain('coder')
+    expect(JSON.stringify(lockedActive)).not.toContain('2026-12-01T10:00:00.000Z')
+
+    expect(lockedDone).toMatchObject({ id: 'child:private:1', name: PRIVATE_CHILD, parentLabel: '🔒 Private parent', currentTask: '🔒 Private', freshness: '🔒 Private', parentLocked: true, privacy: 'locked', seat: 1 })
+    expect(lockedDone.parentProfile).toBeUndefined()
+    expect(lockedDone.delegationId).toBeUndefined()
+    expect(lockedDone.goal).toBeUndefined()
+    expect(lockedDone.completedAt).toBeUndefined()
+    expect(lockedDone.completionStatus).toBeUndefined()
+    expect(JSON.stringify(lockedDone)).not.toContain('Secret done goal')
+    expect(JSON.stringify(lockedDone)).not.toContain('deleg_secret')
+    expect(JSON.stringify(lockedDone)).not.toContain('coder')
+    expect(JSON.stringify(lockedDone)).not.toContain('2026-12-01T11:30:00.000Z')
+    expect(JSON.stringify(lockedDone)).not.toContain('failed')
   })
 
   it('withholds task titles, cron job names, memory and the default agent logs', () => {

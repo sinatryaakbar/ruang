@@ -1,7 +1,7 @@
 import type { Source } from './types.ts'
 
 export type OfficeBadgeTone = 'good' | 'muted' | 'unknown'
-export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown'
+export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown' | 'Completed'
 
 export function officeBadge(source: Source<string> | undefined, kind: 'gateway' | 'version' = 'gateway'): { label: string; tone: OfficeBadgeTone } {
   if (!source || source.availability === 'unavailable') return { label: 'Not Available', tone: 'muted' }
@@ -11,5 +11,5 @@ export function officeBadge(source: Source<string> | undefined, kind: 'gateway' 
 }
 
 export function officeStateBadge(state: OfficeState): { label: OfficeState; tone: OfficeBadgeTone } {
-  return { label: state, tone: state === 'Offline' ? 'muted' : state === 'Unknown' || state === 'Idle' ? 'unknown' : 'good' }
+  return { label: state, tone: state === 'Offline' || state === 'Completed' ? 'muted' : state === 'Unknown' || state === 'Idle' ? 'unknown' : 'good' }
 }

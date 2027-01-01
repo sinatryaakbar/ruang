@@ -20,11 +20,21 @@ export interface ActivitySnapshot { sessions: Source<Session[]>; fetchedAt: stri
 export interface KnowledgeSnapshot { skills: Source<Skill[]>; fetchedAt: string }
 export interface Channel { name: string; status: 'Configured' | 'Connected' }
 export interface ChannelSnapshot { channels: Source<Channel[]>; activeSessions?: number; fetchedAt: string }
-export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown'
-export type OfficeRoom = 'Workspace' | 'Lounge'
+export type OfficeState = 'Idle' | 'Working' | 'Reviewing' | 'Collaborating' | 'Offline' | 'Unknown' | 'Completed'
+export type OfficeRoom = 'Workspace' | 'Lounge' | 'Selesai'
 export interface OfficeStation {
-  /** Agent id: the Hermes profile name, or `opencode`. Also the key for its folder and memory. */
+  /** Agent id: profile/OpenCode or namespaced child delegation identifier. */
   id: string
+  stationType?: 'profile' | 'child'
+  parentProfile?: string
+  parentLabel?: string
+  parentLocked?: boolean
+  manifestReportedRunning?: boolean
+  delegationId?: string
+  delegationIndex?: number
+  completionStatus?: string
+  completedAt?: string
+  goal?: string
   /** Profile lock: `locked` withholds its private data in this browser, `unlocked` is opened with the PIN. */
   privacy?: 'locked' | 'unlocked'
   name: string

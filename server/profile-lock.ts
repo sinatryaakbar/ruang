@@ -124,9 +124,9 @@ export interface Privacy { hidden: Set<string>; locked: Set<string>; all: boolea
 export const OPEN: Privacy = { hidden: new Set(), locked: new Set(), all: false }
 
 export function isHidden(privacy: Privacy, agent: string | undefined): boolean {
+  if (privacy.all) return true
   if (!agent) return false
   const name = agent.trim().toLowerCase()
-  if (privacy.all) return true
   for (const hidden of privacy.hidden) {
     const id = hidden.toLowerCase()
     if (name === id || (id === 'opencode' && name === 'open-code')) return true

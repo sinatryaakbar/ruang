@@ -1,10 +1,10 @@
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { officeStateBadge } from '../office-state.ts'
 import { agentLook } from '../agents.ts'
-import { clampTarget, createLayout, FLOOR_HEIGHT, floorOf, GAME_ROOM, idlePlan, placementFor, walkPath3, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
+import { clampTarget, controlsKey, createLayout, FLOOR_HEIGHT, floorOf, GAME_ROOM, idlePlan, placementFor, walkPath3, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
 import { Environment } from '../scene3d/environment.tsx'
 import { RBox, WorkDesk } from '../scene3d/props.tsx'
 import type { OfficeStation } from '../types.ts'
@@ -29,9 +29,10 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
   const leftArm = useRef<THREE.Mesh>(null)
   const rightArm = useRef<THREE.Mesh>(null)
   const colors = agentLook(station.id)
+  const completed = station.state === 'Completed'
   const offline = station.state === 'Offline'
   const unknown = station.state === 'Unknown'
-  const tint = (color: string) => offline ? '#7b7f7d' : color
+  const tint = (color: string) => offline || completed ? '#7b7f7d' : color
   // Only the first placement is applied as a prop; later changes are walked to via the aisle.
   const [start] = useState<Vec3>(() => placement.position)
   const path = useRef<THREE.Vector3[]>([])
@@ -80,7 +81,7 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
       rightLeg.current.rotation.x = lying ? 0 : seated ? -Math.PI / 2.2 : -swing
     }
     if (leftArm.current && rightArm.current) {
-      const typing = !walking && (station.state === 'Working' || station.state === 'Reviewing')
+      const typing = !walking && !completed && (station.state === 'Working' || station.state === 'Reviewing')
       const talking = !walking && station.state === 'Collaborating'
       leftArm.current.rotation.x = lying ? 0 : walking ? -swing : typing ? -1.1 + Math.sin(time * 14) * 0.12 : talking ? -0.4 + Math.sin(time * 3) * 0.3 : 0
       rightArm.current.rotation.x = lying ? 0 : walking ? swing : typing ? -1.1 + Math.cos(time * 14) * 0.12 : 0
@@ -166,14 +167,18 @@ export interface ViewHandle { reset: () => void }
 const Controls = forwardRef<ViewHandle, { panMode: boolean; keyTarget: HTMLElement | null; layout: OfficeLayout; elevation: number }>(function Controls({ panMode, keyTarget, layout, elevation }, handle) {
   const { camera, gl, size } = useThree()
   const controls = useRef<OrbitControls | null>(null)
-  const { target: cameraTarget, offset: cameraOffset } = layout.camera
-  const target = useMemo(() => new THREE.Vector3(...cameraTarget), [cameraTarget])
-  const frame = useMemo(() => () => {
+  // The starting view comes from the layout when the controls mount, on a viewport or floor change,
+  // and when Reset is pressed. A child starting or finishing only widens `layout.pan` (clamped every
+  // frame below), so it never re-frames or remounts the user's camera.
+  const framing = useRef(layout.camera)
+  useEffect(() => { framing.current = layout.camera }, [layout.camera])
+  const frame = useCallback(() => {
+    const { target: cameraTarget, offset: cameraOffset } = framing.current
     const aspect = size.width / Math.max(size.height, 1)
     const offset = new THREE.Vector3(...cameraOffset)
     // Narrow (portrait) views need to back off so the whole building fits across.
     offset.setLength(offset.length() * Math.max(1, 1.2 / aspect))
-    const focus = target.clone().set(aspect < 1 ? cameraTarget[0] - 1.4 : cameraTarget[0], cameraTarget[1] + elevation, aspect < 1 ? 0.8 : cameraTarget[2])
+    const focus = new THREE.Vector3(aspect < 1 ? cameraTarget[0] - 1.4 : cameraTarget[0], cameraTarget[1] + elevation, aspect < 1 ? 0.8 : cameraTarget[2])
     const orbit = controls.current
     // An undamped update applies and clears any momentum left from an earlier drag,
     // so it has to happen before the camera is placed, not after.
@@ -184,7 +189,7 @@ const Controls = forwardRef<ViewHandle, { panMode: boolean; keyTarget: HTMLEleme
     orbit.target.copy(focus)
     orbit.update()
     orbit.enableDamping = true
-  }, [camera, size.width, size.height, target, cameraOffset, cameraTarget, elevation])
+  }, [camera, size.width, size.height, elevation])
 
   useEffect(() => {
     const orbit = new OrbitControls(camera, gl.domElement)
@@ -304,39 +309,43 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
   const [floor, setFloor] = useFloor()
   const [sleepMode, setSleepMode] = useStoredFlag(SLEEP_KEY)
   const now = useClock(2000)
-  // One unlabeled desk per agent (hot desking); the building is sized for the crew.
-  const layout = useMemo(() => createLayout(stations.length), [stations.length])
+  // Profile/OpenCode stations keep hot-desk counts; child workers use separate workspace slots.
+  const profileStations = stations.filter((station) => station.stationType !== 'child')
+  const childWorkstations = stations.filter((station) => station.stationType === 'child' && station.room === 'Workspace')
+  const completedChildren = stations.filter((station) => station.stationType === 'child' && station.room === 'Selesai')
+  const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length), [profileStations.length, childWorkstations.length, completedChildren.length])
   // Idle agents wander between the lounge, the game room, the pantry, the street food and
   // lantai 2 (decorative only), spread so no two share a spot. With sleep mode on, every idle
   // agent goes to bed upstairs instead.
-  const idleSeats = stations.filter((station) => station.state === 'Idle' && station.room === 'Lounge').map((station) => station.seat)
+  const idleSeats = stations.filter((station) => station.stationType !== 'child' && station.state === 'Idle' && station.room === 'Lounge').map((station) => station.seat)
   const plan = idlePlan(idleSeats, now, layout, sleepMode ? idleSeats : [])
   const wandering = (station: OfficeStation) => station.state === 'Idle' && station.room === 'Lounge' ? plan.get(station.seat) : undefined
   // Agents at the meeting table take the next free place around it.
   const meetingOrder = stations.filter((station) => station.roomPosition === 'meeting-area').map((station) => station.id)
   const placement = (station: OfficeStation) => wandering(station)?.placement ?? placementFor(station, layout, Math.max(0, meetingOrder.indexOf(station.id)))
   const floorCount = (value: Floor) => stations.filter((station) => floorOf(placement(station).position) === value).length
-  const occupiedSeats = new Set(stations.filter((station) => station.room === 'Workspace' && station.roomPosition !== 'meeting-area' && station.state !== 'Offline').map((station) => station.seat))
+  const occupiedSeats = new Set(profileStations.filter((station) => station.room === 'Workspace' && station.roomPosition !== 'meeting-area' && station.state !== 'Offline').map((station) => station.seat))
   return <div className="office-3d" ref={setKeyTarget} tabIndex={0} role="region" aria-label="3D office. Drag to rotate, right-drag or two fingers to pan, scroll to zoom, arrow keys pan when focused. Page Up and Page Down change floors." onKeyDown={(event) => {
     if (event.key === 'PageUp' || event.key === 'PageDown') { event.preventDefault(); setFloor(event.key === 'PageUp' ? 2 : 1) }
   }}>
     <Canvas shadows dpr={[1, 2]} camera={{ position: [-3, 13, 16], fov: 40, near: 0.5, far: 150 }} gl={{ antialias: true }}>
-      <Lighting theme={theme}/>
-      <Environment night={theme === 'dark'} layout={layout} floor={floor}/>
-      {floor === 1 && layout.desks.map((position, index) => <WorkDesk key={index} position={position} active={occupiedSeats.has(index + 1)} withChair/>)}
-      {stations.map((station) => <Character key={station.id} station={station} placement={placement(station)} layout={layout} floor={floor} onSelect={onSelect} anchor={register(anchors, `agent-${station.id}`)}/>)}
-      <LabelProjector anchors={anchors} labels={labels}/>
-      <Controls key={layout.deskCount} ref={view} panMode={panMode} keyTarget={keyTarget} layout={layout} elevation={floor === 2 ? FLOOR_HEIGHT : 0}/>
+    <Lighting theme={theme}/>
+    <Environment night={theme === 'dark'} layout={layout} floor={floor}/>
+    {floor === 1 && layout.desks.map((position, index) => <WorkDesk key={index} position={position} active={occupiedSeats.has(index + 1)} withChair/>)}
+    {floor === 1 && layout.childDesks.map((position, index) => <WorkDesk key={`child-desk-${index}`} position={position} active={childWorkstations.some((station) => station.seat === index + 1)} withChair/>)}
+    {stations.map((station) => <Character key={station.id} station={station} placement={placement(station)} layout={layout} floor={floor} onSelect={onSelect} anchor={register(anchors, `agent-${station.id}`)}/>)}
+    <LabelProjector anchors={anchors} labels={labels}/>
+    <Controls key={controlsKey(layout)} ref={view} panMode={panMode} keyTarget={keyTarget} layout={layout} elevation={floor === 2 ? FLOOR_HEIGHT : 0}/>
     </Canvas>
     <div className="office-3d-labels">
       {stations.map((station) => {
         const badge = officeStateBadge(station.state)
-        const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state)
+        const busy = ['Working', 'Reviewing', 'Collaborating'].includes(station.state) || (station.stationType === 'child' && station.state === 'Completed')
         const idle = wandering(station)
-        return <button key={station.id} ref={register(labels, `agent-${station.id}`)} type="button" className={`agent-tag-3d state-${station.state.toLowerCase()}`} onClick={(event) => onSelect(station, event.currentTarget)} aria-label={`${station.name}. ${station.state}.${station.activity ? ` ${station.activity}.` : ''}${idle ? ` ${idle.placement.label ?? idle.stop.label}.` : ''} Open station details.`}>
+        return <button key={station.id} ref={register(labels, `agent-${station.id}`)} type="button" className={`agent-tag-3d state-${station.state.toLowerCase()}${station.stationType === 'child' ? ' child-agent-tag' : ''}${station.state === 'Completed' ? ' completed-agent-tag' : ''}`} onClick={(event) => onSelect(station, event.currentTarget)} aria-label={`${station.name}. ${station.state}.${station.activity ? ` ${station.activity}.` : ''}${idle ? ` ${idle.placement.label ?? idle.stop.label}.` : ''} Open station details.`}>
           {busy && station.activity && <span className="speech speech-3d">{station.activity}</span>}
           {idle && <span className={`speech speech-3d speech-idle${idle.placement.pose === 'lie' ? ' speech-sleep' : ''}`}>{idle.placement.pose === 'lie' ? '💤 ' : ''}{idle.placement.label ?? idle.stop.label}</span>}
-          <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' ? '🔒 ' : ''}{station.name}</span><span className={`badge ${badge.tone}`}>{station.state === 'Idle' ? 'Idle' : station.state}</span></span>
+          <span className="agent-tag-row"><span className="pixel-station-name">{station.privacy === 'locked' && !station.name.startsWith('🔒') ? `🔒 ${station.name}` : station.name}</span><span className={`badge ${badge.tone}`}>{station.state === 'Idle' ? 'Idle' : station.state === 'Completed' ? (station.privacy === 'locked' ? 'Completed' : (station.completionStatus ?? 'Completed')) : station.state}</span></span>
         </button>
       })}
     </div>
