@@ -32,31 +32,30 @@ installAccess(app)
 // Optional profile lock (off by default): a PIN withholds the private data of chosen agents.
 const privacyOf = installProfileLock(app)
 
-// `?fresh=1` (manual refresh) bypasses the 10s cache for anything older than 2s.
-const FRESH_WINDOW_MS = 8_000
+// `?fresh=1` (manual refresh) bypasses cached values older than 2s, including the nested profile list.
 // Every snapshot is shared and cached; the private data of locked agents is withheld per request.
-const routes: Record<string, (now: number, privacy: Privacy) => Promise<unknown> | unknown> = {
-  '/api/runtime': getSnapshot,
-  '/api/dashboard': async (now, privacy) => redactDashboard(await getDashboard(now), privacy),
-  '/api/tasks': async (now, privacy) => redactTasks(await getTaskBoard(now), privacy),
-  '/api/calendar': async (now, privacy) => redactCalendar(await getCalendar(now), privacy),
-  '/api/activity': async (now, privacy) => redactActivity(await getActivity(now), privacy),
-  '/api/knowledge': getKnowledge,
-  '/api/office': async (now, privacy) => redactOffice(await getOffice(now), privacy),
-  '/api/channels': getChannels,
-  '/api/logs': async (now, privacy) => redactLogs(await getLogs(now), privacy),
+const routes: Record<string, (now: number, fresh: boolean, privacy: Privacy) => Promise<unknown> | unknown> = {
+  '/api/runtime': (now, fresh) => getSnapshot(now, fresh),
+  '/api/dashboard': async (now, fresh, privacy) => redactDashboard(await getDashboard(now, fresh), privacy),
+  '/api/tasks': async (now, fresh, privacy) => redactTasks(await getTaskBoard(now, fresh), privacy),
+  '/api/calendar': async (now, fresh, privacy) => redactCalendar(await getCalendar(now, fresh), privacy),
+  '/api/activity': async (now, fresh, privacy) => redactActivity(await getActivity(now, fresh), privacy),
+  '/api/knowledge': (now, fresh) => getKnowledge(now, fresh),
+  '/api/office': async (now, fresh, privacy) => redactOffice(await getOffice(now, fresh), privacy),
+  '/api/channels': (now, fresh) => getChannels(now, fresh),
+  '/api/logs': async (now, fresh, privacy) => redactLogs(await getLogs(now, fresh), privacy),
   '/api/command-log': () => getCommandLog(),
 }
 for (const [path, handler] of Object.entries(routes)) {
   app.get(path, async (request, response) => {
-    const now = Date.now() + (request.query.fresh === '1' ? FRESH_WINDOW_MS : 0)
-    response.json(await handler(now, await privacyOf(request)))
+    const now = Date.now()
+    response.json(await handler(now, request.query.fresh === '1', await privacyOf(request)))
   })
 }
 const locked = (response: Response, agent: string) => response.status(423).json({ error: `🔒 ${agent} is locked. Enter the PIN to see it.`, locked: 'profile', agent })
 app.get('/api/usage', async (request, response) => {
-  const now = Date.now() + (request.query.fresh === '1' ? FRESH_WINDOW_MS : 0)
-  response.json(redactUsage(await getUsage(Number(request.query.days) || 7, now), await privacyOf(request)))
+  const now = Date.now()
+  response.json(redactUsage(await getUsage(Number(request.query.days) || 7, now, request.query.fresh === '1'), await privacyOf(request)))
 })
 app.get('/api/tasks/:id', async (request, response) => {
   const board = typeof request.query.board === 'string' && request.query.board ? request.query.board : undefined

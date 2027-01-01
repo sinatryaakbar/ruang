@@ -83,4 +83,26 @@ describe('child work in the 2D office', () => {
     expect(host.querySelector('.office-detail-grid')?.textContent).toContain(goal)
     await act(async () => { root.unmount() })
   })
+
+  it('shows a visible Stale indicator on a stale profile station without stale activity', async () => {
+    const staleOffice: OfficeSnapshot = {
+      stations: [
+        { id: 'default', name: 'ULTRON', role: 'Hermes profile', stationType: 'profile', room: 'Workspace', roomPosition: 'neutral-presence', state: 'Unknown', stale: true, currentTask: 'Not Available', recentActivity: 'Not Available', activity: '', seat: 1, provenance: 'Gateway Unknown (hermes profile list stale)', freshness: at },
+      ],
+      summary: { declared: 1, active: 0, idle: 0, offline: 0, unknown: 1, gatewaysReachable: 0, gatewaysDeclared: 0, stale: true },
+      fetchedAt: at,
+    }
+    vi.stubGlobal('fetch', vi.fn((path: string) => Promise.resolve(new Response(JSON.stringify(path === '/api/office' ? staleOffice : path === '/api/activity' ? activity : channels)))))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    await act(async () => { root.render(<Office/>); await Promise.resolve() })
+
+    const station = host.querySelector<HTMLButtonElement>('.pixel-room.workspace .pixel-station')!
+    expect(station.textContent).toContain('Stale')
+    expect(station.textContent).toContain('Unknown')
+    expect(station.textContent).not.toContain('Not Available')
+    expect(station.getAttribute('aria-label')).toContain('Stale')
+    expect(host.querySelector('.office-hud')?.textContent).toContain('Stale')
+    await act(async () => { root.unmount() })
+  })
 })

@@ -120,6 +120,21 @@ describe('private data of locked agents', () => {
     expect(research.privacy).toBeUndefined()
   })
 
+  it('keeps stale profile stations redacted while the profile list is stale', () => {
+    const office: OfficeSnapshot = {
+      stations: [station('coder', {
+        state: 'Unknown', stale: true, currentTask: 'Not Available', recentActivity: 'Not Available', activity: '',
+        provenance: 'Gateway Unknown (hermes profile list stale, last known 2026-12-01T11:59:00.000Z); explicit state records: none',
+      })],
+      summary: { declared: 1, active: 0, idle: 0, offline: 0, unknown: 1, gatewaysReachable: 0, gatewaysDeclared: 0, stale: true },
+      fetchedAt: '',
+    }
+    const [coder] = redactOffice(office, privacy).stations
+    expect(coder).toMatchObject({ id: 'coder', state: 'Unknown', stale: true, privacy: 'locked', currentTask: '🔒 Private', recentActivity: '🔒 Private', provenance: '🔒 Private (profile lock)' })
+    expect(coder.activity).toBe('')
+    expect(JSON.stringify(coder)).not.toContain('last known')
+  })
+
   it('redacts each child goal, timing, outcome, and parent linkage when its parent profile is locked or unattributed while locks exist', () => {
     const parent = station('coder', { stationType: 'profile' })
     const child = station('child:deleg_secret:0', {

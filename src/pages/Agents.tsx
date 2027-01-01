@@ -1,4 +1,4 @@
-import { agentLabel } from '../format.ts'
+import { agentLabel, formatTime } from '../format.ts'
 import type { OfficeSnapshot, RuntimeSnapshot } from '../types.ts'
 import { usePolling } from '../polling.ts'
 import { EmptyState, LoadingState, PageTitle, RuntimeBadge } from '../ui.tsx'
@@ -9,6 +9,7 @@ export function Agents({ runtime, pending = false }: { runtime: RuntimeSnapshot 
   const office = usePolling<OfficeSnapshot>('/api/office', 15_000)
   if (pending) return <><PageTitle eyebrow="CREW" title="Agents"/><LoadingState message="Reading runtime details..."/></>
   if (!runtime || runtime.profiles.availability === 'unavailable') return <><PageTitle eyebrow="CREW" title="Agents"/><EmptyState title="Not Available">The Hermes profile list could not be read. Is <code>hermes</code> on the PATH of the server?</EmptyState></>
+  const stale = runtime.profiles.stale === true
   const states = new Map(office.status === 'ready' ? office.data.stations.map((station) => [station.id, station]) : [])
   const openCode = runtime.openCode.availability === 'available' ? runtime.openCode.data : undefined
   const cards = [
@@ -16,6 +17,7 @@ export function Agents({ runtime, pending = false }: { runtime: RuntimeSnapshot 
     ...(openCode ? [{ id: 'opencode', kind: 'OpenCode (CLI tool)', model: openCode, gateway: undefined }] : []),
   ]
   return <><PageTitle eyebrow="CREW" title="Agents">Every Hermes profile on this machine (from <code>hermes profile list</code>) is an agent{openCode ? ', plus OpenCode' : ''}. Nothing is configured by hand: new profiles appear here and in the office automatically.</PageTitle>
+    {stale && <p className="notice" role="status"><strong>Stale.</strong> The Hermes profile list could not be refreshed{staleSinceText(runtime)}. Showing the last known profiles; gateway states and office activity are Unknown until a refresh succeeds. Press ↻ REFRESH to retry.</p>}
     <section className="agent-grid">{cards.map((card) => {
       const station = states.get(card.id)
       return <article className="agent-card" key={card.id}>
@@ -25,11 +27,15 @@ export function Agents({ runtime, pending = false }: { runtime: RuntimeSnapshot 
           <p className="muted">{card.kind}</p>
           <dl>
             <div><dt>Model</dt><dd>{card.model}</dd></div>
-            <div><dt>Gateway</dt><dd>{card.gateway ? <RuntimeBadge source={{ availability: 'available', data: card.gateway }}/> : <span className="muted">None (CLI tool)</span>}</dd></div>
-            <div><dt>In the office</dt><dd>{station ? `${station.state}${station.activity ? ` · ${station.activity}` : ''}` : '—'}</dd></div>
+            <div><dt>Gateway</dt><dd>{card.gateway ? (stale && card.kind === 'Hermes profile' ? <><RuntimeBadge source={{ availability: 'available', data: 'Unknown' }}/> <span className="badge unknown">Stale</span></> : <RuntimeBadge source={{ availability: 'available', data: card.gateway }}/>) : <span className="muted">None (CLI tool)</span>}</dd></div>
+            <div><dt>In the office</dt><dd>{station ? `${station.state}${station.stale ? ' · Stale' : ''}${station.activity ? ` · ${station.activity}` : ''}` : '—'}</dd></div>
           </dl>
         </div>
       </article>
     })}</section>
   </>
+}
+
+function staleSinceText(runtime: RuntimeSnapshot): string {
+  return runtime.profiles.staleSince ? ` (last known ${formatTime(runtime.profiles.staleSince)})` : ''
 }

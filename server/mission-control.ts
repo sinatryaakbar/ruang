@@ -4,9 +4,15 @@ import { collectDelegationChildren, type DelegationChild } from './delegations.j
 import { hermesRoot } from './folders.js'
 
 const execFile = promisify(execFileCallback)
-const CACHE_MS = 10_000
+export const CACHE_MS = 10_000
+export const KNOWLEDGE_CACHE_MS = 60_000
+export const PROFILE_CACHE_MS = 60_000
+export const PROFILE_FAILURE_RETRY_MS = 5_000
+export const COMMAND_TIMEOUT_MS = 20_000
+export const COMMAND_CONCURRENCY = 2
+export const COMMAND_QUEUE_LIMIT = 24
+export const FRESH_CACHE_MS = 2_000
 const INSIGHTS_CACHE_MS = 60_000
-const COMMAND_TIMEOUT_MS = 8_000
 const COMMAND_LOG_LIMIT = 100
 const LOG_TAIL_LINES = 200
 
@@ -19,6 +25,10 @@ export interface Source<T> {
   availability: Availability
   data: T
   error?: { code: 'COMMAND_FAILED' | 'TIMEOUT' | 'LOCKED'; message: string }
+  /** Last-known-good data from the profile identity cache while the profile list cannot be refreshed. */
+  stale?: boolean
+  /** When the stale profile list was last read successfully. */
+  staleSince?: string
 }
 export interface RuntimeSnapshot {
   profiles: Source<Profile[]>
@@ -55,6 +65,8 @@ export interface OfficeStation {
   goal?: string
   /** Profile lock: `locked` withholds its private data in this browser, `unlocked` is opened with the PIN. */
   privacy?: 'locked' | 'unlocked'
+  /** Identity comes from the last-known-good profile list; state and activity are forced Unknown. */
+  stale?: boolean
   name: string
   role: string
   room: OfficeRoom
@@ -73,7 +85,7 @@ export type ActivityKind = 'chat' | 'cron' | 'tools' | 'thinking'
 export interface AgentActivity { profile: string; availability: Availability; active: boolean; kind?: ActivityKind; label?: string; lastSeen?: string; mentionsOpenCode: boolean }
 export interface AgentActivitySnapshot { agents: AgentActivity[]; fetchedAt: string }
 export interface OfficeSnapshot { stations: OfficeStation[]; summary: OfficeSummary; fetchedAt: string }
-export interface OfficeSummary { declared: number; active: number; idle: number; offline: number; unknown: number; gatewaysReachable: number; gatewaysDeclared: number }
+export interface OfficeSummary { declared: number; active: number; idle: number; offline: number; unknown: number; gatewaysReachable: number; gatewaysDeclared: number; /** The profile list is stale, so gateway liveness is not declared. */ stale?: boolean }
 export interface ExplicitOfficeState { station: OfficeStation['name']; state: 'Working' | 'Reviewing' | 'Collaborating'; expiresAt: string }
 export interface OfficeBuildOptions { now?: string | number; explicitStates?: ExplicitOfficeState[]; agentActivity?: AgentActivitySnapshot; delegationChildren?: DelegationChild[] }
 export interface UsageInsights {
@@ -453,33 +465,88 @@ function recordCommand(entry: CommandLogEntry): void {
 
 function describeFailure(error: unknown): CommandError {
   if (error instanceof CommandError) return error
-  const detail = (error ?? {}) as { code?: unknown; killed?: boolean; signal?: unknown; stdout?: unknown; message?: unknown }
+  const detail = (error ?? {}) as { code?: unknown; killed?: boolean; signal?: unknown; name?: unknown; stdout?: unknown; message?: unknown }
   const stdout = typeof detail.stdout === 'string' ? detail.stdout : ''
-  if (detail.killed || detail.signal === 'SIGTERM' || /timed? ?out/i.test(String(detail.message ?? ''))) return new CommandError('Read timed out.', 'TIMEOUT', stdout)
+  if (detail.killed || detail.signal === 'SIGTERM' || detail.name === 'AbortError' || detail.code === 'ABORT_ERR' || /timed? ?out|aborted/i.test(String(detail.message ?? ''))) return new CommandError('Read timed out.', 'TIMEOUT', stdout)
   if (detail.code === 'ENOENT') return new CommandError('Command not installed or not on PATH.', 'COMMAND_FAILED', stdout)
   if (detail.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return new CommandError('Command output exceeded the read limit.', 'COMMAND_FAILED', stdout)
   if (typeof detail.code === 'number') return new CommandError(`Command exited with code ${detail.code}.`, 'COMMAND_FAILED', stdout)
   return new CommandError('Read command was unavailable.', 'COMMAND_FAILED', stdout)
 }
 
-async function systemRun(file: string, args: string[], options: RunOptions = {}): Promise<string> {
-  const started = Date.now()
-  const command = [file, ...args].join(' ')
-  try {
-    const { stdout } = await execFile(file, args, {
-      timeout: COMMAND_TIMEOUT_MS,
-      maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, NO_COLOR: '1', TERM: 'dumb', COLUMNS: '200', PYTHONIOENCODING: 'utf-8' },
-    })
-    recordCommand({ command, ok: true, durationMs: Date.now() - started, at: new Date(started).toISOString() })
-    return stdout
-  } catch (error) {
-    const failure = describeFailure(error)
-    const benign = options.benign?.test(failure.stdout) ?? false
-    recordCommand({ command, ok: benign, durationMs: Date.now() - started, at: new Date(started).toISOString(), ...(benign ? {} : { error: failure.message }) })
-    throw failure
+/** Runs tasks FIFO with at most `limit` in flight; rejects new work when `queueLimit` are already waiting. */
+export function createCommandQueue(limit: number, queueLimit: number) {
+  let active = 0
+  const waiting: (() => void)[] = []
+  const next = () => {
+    while (active < limit && waiting.length > 0) {
+      const start = waiting.shift()!
+      active += 1
+      start()
+    }
+  }
+  return <T>(task: () => Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    if (active >= limit && waiting.length >= queueLimit) {
+      reject(new CommandError('Read queue is full.', 'COMMAND_FAILED'))
+      return
+    }
+    const begin = () => {
+      let result: Promise<T>
+      try { result = task() } catch (error) { result = Promise.reject(error) }
+      result.then(resolve, reject).finally(() => { active -= 1; next() })
+    }
+    if (active < limit) { active += 1; begin() } else waiting.push(begin)
+  })
+}
+
+interface Execute { (file: string, args: string[], options: { signal: AbortSignal }): Promise<{ stdout: string }> }
+
+/** A command runner with a shared FIFO limit and a timeout measured from each command's own start. */
+export function createCommandRunner(execute: Execute, settings: { timeoutMs?: number; concurrency?: number; queueLimit?: number } = {}): Run {
+  const timeoutMs = settings.timeoutMs ?? COMMAND_TIMEOUT_MS
+  const queue = createCommandQueue(settings.concurrency ?? COMMAND_CONCURRENCY, settings.queueLimit ?? COMMAND_QUEUE_LIMIT)
+  return async (file, args, options = {}) => {
+    const command = [file, ...args].join(' ')
+    let started = Date.now()
+    try {
+      const stdout = await queue(async () => {
+        started = Date.now()
+        const controller = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            reject(new CommandError('Read timed out.', 'TIMEOUT'))
+          }, timeoutMs)
+        })
+        try {
+          const result = await Promise.race([execute(file, args, { signal: controller.signal }), timeout])
+          return result.stdout
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
+      })
+      recordCommand({ command, ok: true, durationMs: Date.now() - started, at: new Date(started).toISOString() })
+      return stdout
+    } catch (error) {
+      const failure = describeFailure(error)
+      const benign = options.benign?.test(failure.stdout) ?? false
+      recordCommand({ command, ok: benign, durationMs: Date.now() - started, at: new Date(started).toISOString(), ...(benign ? {} : { error: failure.message }) })
+      throw failure
+    }
   }
 }
+
+const executeCli: Execute = async (file, args, { signal }) => {
+  const { stdout } = await execFile(file, args, {
+    signal,
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, NO_COLOR: '1', TERM: 'dumb', COLUMNS: '200', PYTHONIOENCODING: 'utf-8' },
+  })
+  return { stdout }
+}
+
+const systemRun: Run = createCommandRunner(executeCli)
 
 function commandHealth(): CommandHealth {
   const failed = commandLog.filter((entry) => !entry.ok).length
@@ -509,14 +576,78 @@ async function read<T>(run: Run, file: string, args: string[], parse: (output: s
 }
 
 // ---------------------------------------------------------------------------
+// Profile identity. Runtime, calendar, usage and live activity all need the profile list, so
+// it has one shared cache per runner: concurrent and cold-start callers share the in-flight
+// read, a successful read has a longer TTL, and a failed refresh keeps the last-known-good
+// identities marked stale without retrying on every request.
+
+interface ProfileSource { get(now?: number, fresh?: boolean): Promise<Source<Profile[]>>; clear(): void }
+
+export function createProfileSource(run: Run, settings: { cacheMs?: number; retryMs?: number } = {}): ProfileSource {
+  const cacheMs = settings.cacheMs ?? PROFILE_CACHE_MS
+  const retryMs = settings.retryMs ?? PROFILE_FAILURE_RETRY_MS
+  let entry: { value: Source<Profile[]>; at: number; expires: number } | undefined
+  let lastGood: { data: Profile[]; at: string } | undefined
+  let inflight: Promise<Source<Profile[]>> | undefined
+  return {
+    get(now = Date.now(), fresh = false) {
+      if (entry && (fresh ? Date.now() - entry.at < FRESH_CACHE_MS : entry.expires > now)) return Promise.resolve(entry.value)
+      inflight ??= (async (): Promise<Source<Profile[]>> => {
+        const at = Date.now()
+        try {
+          const data = parseProfiles(await run('hermes', ['profile', 'list']))
+          lastGood = { data, at: new Date().toISOString() }
+          const value: Source<Profile[]> = { availability: 'available', data }
+          entry = { value, at, expires: Date.now() + cacheMs }
+          return value
+        } catch (error) {
+          const failed = failure(error, [] as Profile[])
+          if (!lastGood) {
+            entry = { value: failed, at, expires: Date.now() + retryMs }
+            return failed
+          }
+          // Keep last-known identities and models, but never expose its expired gateway liveness.
+          const value: Source<Profile[]> = {
+            availability: 'available',
+            data: lastGood.data.map((profile) => ({ ...profile, gateway: 'Unknown' })),
+            stale: true,
+            staleSince: lastGood.at,
+            ...(failed.error ? { error: failed.error } : {}),
+          }
+          entry = { value, at, expires: Date.now() + retryMs }
+          return value
+        }
+      })().finally(() => { inflight = undefined })
+      return inflight
+    },
+    clear() { entry = undefined; inflight = undefined },
+  }
+}
+
+const defaultProfileSource = createProfileSource(systemRun)
+const profileSources = new WeakMap<Run, ProfileSource>()
+
+function profilesFor(run: Run): ProfileSource {
+  if (run === systemRun) return defaultProfileSource
+  let source = profileSources.get(run)
+  if (!source) { source = createProfileSource(run); profileSources.set(run, source) }
+  return source
+}
+
+/** The shared profile list for this runner, preserving injected test runners per runner. */
+export function collectProfiles(run: Run = systemRun, now = Date.now(), fresh = false): Promise<Source<Profile[]>> {
+  return profilesFor(run).get(now, fresh)
+}
+
+// ---------------------------------------------------------------------------
 // Collectors
 
 /** Profile names passed to `hermes -p`: plain names only, never anything that looks like an option. */
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 
-export async function collectSnapshot(run: Run = systemRun): Promise<RuntimeSnapshot> {
+export async function collectSnapshot(run: Run = systemRun, now = Date.now(), fresh = false): Promise<RuntimeSnapshot> {
   const [profiles, openCode] = await Promise.all([
-    read(run, 'hermes', ['profile', 'list'], parseProfiles, []),
+    collectProfiles(run, now, fresh),
     read(run, 'opencode', ['--version'], (value) => value.trim().split('\n').pop()?.trim() || 'Unknown', 'Unknown'),
   ])
   return { profiles, openCode, fetchedAt: new Date().toISOString() }
@@ -562,9 +693,9 @@ export async function collectTaskBoard(run: Run = systemRun): Promise<TaskBoardS
  * `hermes profile list` is read with `hermes -p <profile> cron list --all` and its jobs are
  * tagged with the profile. If the profile list cannot be read, the active profile is read as before.
  */
-export async function collectCalendar(run: Run = systemRun): Promise<CalendarSnapshot> {
+export async function collectCalendar(run: Run = systemRun, now = Date.now(), fresh = false): Promise<CalendarSnapshot> {
   const fetchedAt = new Date().toISOString()
-  const profiles = await read(run, 'hermes', ['profile', 'list'], parseProfiles, [])
+  const profiles = await collectProfiles(run, now, fresh)
   const names = profiles.availability === 'available' ? profiles.data.map((profile) => profile.name).filter((name) => PROFILE_NAME.test(name)) : []
   if (names.length === 0) return { jobs: await read(run, 'hermes', ['cron', 'list', '--all'], parseCronJobs, []), fetchedAt }
   const results = await Promise.all(names.map((name) => read(run, 'hermes', ['-p', name, 'cron', 'list', '--all'], parseCronJobs, [])))
@@ -888,7 +1019,8 @@ function roomForState(state: OfficeState, index: number): Pick<OfficeStation, 'r
 
 export function buildOfficeSummary(stations: OfficeStation[], runtime: RuntimeSnapshot): OfficeSummary {
   const profiles = stations.filter((station) => station.stationType !== 'child')
-  const gateways = runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.gateway) : []
+  const staleProfiles = runtime.profiles.stale === true
+  const gateways = runtime.profiles.availability === 'available' && !staleProfiles ? runtime.profiles.data.map((profile) => profile.gateway) : []
   return {
     declared: profiles.length,
     active: profiles.filter((station) => ['Working', 'Reviewing', 'Collaborating'].includes(station.state)).length,
@@ -897,6 +1029,7 @@ export function buildOfficeSummary(stations: OfficeStation[], runtime: RuntimeSn
     unknown: profiles.filter((station) => station.state === 'Unknown').length,
     gatewaysReachable: gateways.filter((gateway) => gateway === 'Running').length,
     gatewaysDeclared: gateways.length,
+    ...(staleProfiles ? { stale: true } : {}),
   }
 }
 
@@ -928,7 +1061,26 @@ export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSn
   const freshActivity = activity.sessions.availability === 'available' && isFresh(activity.fetchedAt, now)
   const agentActivity = options.agentActivity && isFresh(options.agentActivity.fetchedAt, now) ? options.agentActivity : undefined
   const explicitStates = options.explicitStates ?? []
+  const profilesStale = runtime.profiles.stale === true
   const stations = agentRoster(runtime).map((agent, index): OfficeStation => {
+    if (profilesStale && agent.profile) {
+      // Keep the last-known identity and desk, but never present a stale task, activity or gateway as current.
+      return {
+        id: agent.id,
+        stationType: 'profile',
+        name: officeNames.get(agent.id) ?? agent.id,
+        role: agent.role,
+        ...roomForState('Unknown', index),
+        seat: index + 1,
+        state: 'Unknown',
+        currentTask: 'Not Available',
+        recentActivity: 'Not Available',
+        activity: '',
+        stale: true,
+        provenance: `Gateway Unknown (hermes profile list stale, last known ${runtime.profiles.staleSince ?? runtime.fetchedAt}); profile identity from last-known-good list; current task, activity and gateway state unavailable`,
+        freshness: `Runtime ${runtime.fetchedAt}; profiles last known ${runtime.profiles.staleSince ?? runtime.fetchedAt}`,
+      }
+    }
     const gateway = agent.gateway
     const task = freshBoard ? attributedTask(board.tasks.data, agent.aliases) : undefined
     const overlay = explicitState(agent, explicitStates, now)
@@ -1032,13 +1184,14 @@ export function buildDashboard(parts: { runtime: RuntimeSnapshot; board: TaskBoa
 // ---------------------------------------------------------------------------
 // Cached accessors. Concurrent callers share one in-flight read per source.
 
-function cachedSource<T>(collect: () => Promise<T>, ttl = CACHE_MS) {
-  let entry: { value: T; expires: number } | undefined
+function cachedSource<T>(collect: (now: number, fresh: boolean) => Promise<T>, ttl = CACHE_MS) {
+  let entry: { value: T; at: number; expires: number } | undefined
   let inflight: Promise<T> | undefined
-  const get = (now = Date.now()): Promise<T> => {
-    if (entry && entry.expires > now) return Promise.resolve(entry.value)
-    inflight ??= collect().then((value) => {
-      entry = { value, expires: Date.now() + ttl }
+  const get = (now = Date.now(), fresh = false): Promise<T> => {
+    if (entry && (fresh ? Date.now() - entry.at < FRESH_CACHE_MS : entry.expires > now)) return Promise.resolve(entry.value)
+    inflight ??= collect(now, fresh).then((value) => {
+      const at = Date.now()
+      entry = { value, at, expires: at + ttl }
       return value
     }).finally(() => { inflight = undefined })
     return inflight
@@ -1046,33 +1199,33 @@ function cachedSource<T>(collect: () => Promise<T>, ttl = CACHE_MS) {
   return Object.assign(get, { clear: () => { entry = undefined } })
 }
 
-const runtimeSource = cachedSource(() => collectSnapshot())
+const runtimeSource = cachedSource((now, fresh) => collectSnapshot(undefined, now, fresh))
 const taskBoardSource = cachedSource(() => collectTaskBoard())
-const calendarSource = cachedSource(() => collectCalendar())
+const calendarSource = cachedSource((now, fresh) => collectCalendar(undefined, now, fresh))
 const activitySource = cachedSource(() => collectActivity())
-const knowledgeSource = cachedSource(() => collectKnowledge())
+const knowledgeSource = cachedSource(() => collectKnowledge(), KNOWLEDGE_CACHE_MS)
 const channelSource = cachedSource(() => collectChannels())
-const usageSources = new Map(USAGE_PERIODS.map((days) => [days, cachedSource(async () => collectUsage(days, (await getSnapshot()).profiles.data.map((profile) => profile.name)), INSIGHTS_CACHE_MS)]))
+const usageSources = new Map(USAGE_PERIODS.map((days) => [days, cachedSource(async (now, fresh) => collectUsage(days, (await getSnapshot(now, fresh)).profiles.data.map((profile) => profile.name)), INSIGHTS_CACHE_MS)]))
 
 /** Token usage of every agent over 1, 7 or 30 days (anything else reads as 7). */
-export function getUsage(days: number, now = Date.now()): Promise<UsageSnapshot> {
-  return (usageSources.get(days as typeof USAGE_PERIODS[number]) ?? usageSources.get(INSIGHT_DAYS)!)(now)
+export function getUsage(days: number, now = Date.now(), fresh = false): Promise<UsageSnapshot> {
+  return (usageSources.get(days as typeof USAGE_PERIODS[number]) ?? usageSources.get(INSIGHT_DAYS)!)(now, fresh)
 }
 const logsSource = cachedSource(() => collectLogs(), 5_000)
 const delegationSource = cachedSource(() => collectDelegationChildren(hermesRoot()), CACHE_MS)
-const agentActivitySource = cachedSource(async () => {
-  const runtime = await getSnapshot()
+const agentActivitySource = cachedSource(async (now, fresh) => {
+  const runtime = await getSnapshot(now, fresh)
   return collectAgentActivity(runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.name) : [])
 }, 15_000)
 
-export function getSnapshot(now = Date.now()): Promise<RuntimeSnapshot> { return runtimeSource(now) }
+export function getSnapshot(now = Date.now(), fresh = false): Promise<RuntimeSnapshot> { return runtimeSource(now, fresh) }
 export function clearSnapshotCache(): void { runtimeSource.clear() }
-export function getTaskBoard(now = Date.now()): Promise<TaskBoardSnapshot> { return taskBoardSource(now) }
-export function getCalendar(now = Date.now()): Promise<CalendarSnapshot> { return calendarSource(now) }
-export function getActivity(now = Date.now()): Promise<ActivitySnapshot> { return activitySource(now) }
-export function getKnowledge(now = Date.now()): Promise<KnowledgeSnapshot> { return knowledgeSource(now) }
-export function getChannels(now = Date.now()): Promise<ChannelSnapshot> { return channelSource(now) }
-export function getLogs(now = Date.now()): Promise<LogsSnapshot> { return logsSource(now) }
+export function getTaskBoard(now = Date.now(), fresh = false): Promise<TaskBoardSnapshot> { return taskBoardSource(now, fresh) }
+export function getCalendar(now = Date.now(), fresh = false): Promise<CalendarSnapshot> { return calendarSource(now, fresh) }
+export function getActivity(now = Date.now(), fresh = false): Promise<ActivitySnapshot> { return activitySource(now, fresh) }
+export function getKnowledge(now = Date.now(), fresh = false): Promise<KnowledgeSnapshot> { return knowledgeSource(now, fresh) }
+export function getChannels(now = Date.now(), fresh = false): Promise<ChannelSnapshot> { return channelSource(now, fresh) }
+export function getLogs(now = Date.now(), fresh = false): Promise<LogsSnapshot> { return logsSource(now, fresh) }
 
 /** Detail for a task on the current board; returns undefined for ids Hermes did not list. */
 /** Details of a task on the current board snapshot; `board` picks the board it lives on. */
@@ -1083,13 +1236,13 @@ export async function getTaskDetail(id: string, now = Date.now(), board?: string
   return collectTaskDetail(id, systemRun, board)
 }
 
-export async function getOffice(now = Date.now()): Promise<OfficeSnapshot> {
-  const [runtime, board, activity, agentActivity, delegationChildren] = await Promise.all([getSnapshot(now), getTaskBoard(now), getActivity(now), agentActivitySource(now), delegationSource(now)])
+export async function getOffice(now = Date.now(), fresh = false): Promise<OfficeSnapshot> {
+  const [runtime, board, activity, agentActivity, delegationChildren] = await Promise.all([getSnapshot(now, fresh), getTaskBoard(now, fresh), getActivity(now, fresh), agentActivitySource(now, fresh), delegationSource(now, fresh)])
   return buildOfficeSnapshot(runtime, board, activity, { agentActivity, delegationChildren })
 }
 
-export async function getDashboard(now = Date.now()): Promise<DashboardSnapshot> {
-  const [runtime, board, calendar, activity, knowledge, channels, agentActivity] = await Promise.all([getSnapshot(now), getTaskBoard(now), getCalendar(now), getActivity(now), getKnowledge(now), getChannels(now), agentActivitySource(now)])
+export async function getDashboard(now = Date.now(), fresh = false): Promise<DashboardSnapshot> {
+  const [runtime, board, calendar, activity, knowledge, channels, agentActivity] = await Promise.all([getSnapshot(now, fresh), getTaskBoard(now, fresh), getCalendar(now, fresh), getActivity(now, fresh), getKnowledge(now, fresh), getChannels(now, fresh), agentActivitySource(now, fresh)])
   const office = buildOfficeSnapshot(runtime, board, activity, { agentActivity })
   return buildDashboard({ runtime, board, calendar, activity, knowledge, channels, office, commands: commandHealth() })
 }

@@ -242,6 +242,7 @@ export function trees(layout: Pick<OfficeLayout, 'building'>): [number, number, 
  * in either theme.
  */
 export function stationBadge(station: OfficeStation): { label: string; tone: 'good' | 'muted' | 'unknown' } {
+  if (station.stale) return { label: 'Unknown · Stale', tone: 'unknown' }
   const badge = officeStateBadge(station.state)
   if (station.state !== 'Completed') return badge
   const status = station.privacy === 'locked' ? 'Completed' : (station.completionStatus ?? 'Completed')

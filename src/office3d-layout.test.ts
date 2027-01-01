@@ -522,6 +522,7 @@ describe('lantai 3 Ruang Worker', () => {
     expect(stationBadge(station({ state: 'Working' }))).toEqual({ label: 'Working', tone: 'good' })
     expect(stationBadge(station({ state: 'Idle', room: 'Lounge' }))).toEqual({ label: 'Idle', tone: 'unknown' })
     expect(stationBadge(station({ state: 'Offline' }))).toEqual({ label: 'Offline', tone: 'muted' })
+    expect(stationBadge(station({ state: 'Unknown', stale: true }))).toEqual({ label: 'Unknown · Stale', tone: 'unknown' })
   })
 
   it('keeps floor-3 overflow desks and lounge seats unique for 1..24+ children, apart and off the stairwell', () => {

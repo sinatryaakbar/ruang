@@ -21,11 +21,12 @@ export function Stats({ dashboard, pending = false, onNavigate }: { dashboard: D
   const openTasks = Object.entries(tasks.byStatus).filter(([status]) => !['done', 'archived'].includes(status)).reduce((sum, [, count]) => sum + count, 0)
   const statuses = orderedStatuses(Object.keys(tasks.byStatus))
   const hermesMissing = /not installed/i.test(runtime.profiles.error?.message ?? '')
+  const profilesStale = runtime.profiles.stale === true
 
   return <div className="stats-view">
     {hermesMissing && <section className="notice" role="status"><strong>Hermes CLI not found.</strong> Ruang reads everything through the <code>hermes</code> command. Install Hermes Agent and make sure <code>hermes</code> is on the PATH of the shell that runs <code>npm run dev</code>, then press Refresh all.</section>}
     <section className="stat-grid" aria-label="Key statistics">
-      <StatTile label="Gateways running" value={`${office.gatewaysReachable} / ${office.gatewaysDeclared}`} detail="Hermes profiles" onClick={go('Agents')}/>
+      <StatTile label="Gateways running" value={profilesStale ? 'Stale' : `${office.gatewaysReachable} / ${office.gatewaysDeclared}`} detail={profilesStale ? 'Profile list stale; gateway liveness Unknown' : 'Hermes profiles'} onClick={go('Agents')}/>
       <StatTile label="Crew active" value={`${office.active} / ${office.declared}`} detail={`${office.idle} idle · ${office.offline} offline · ${office.unknown} unknown`} />
       <StatTile label="Open tasks" value={tasks.availability === 'available' ? formatNumber(openTasks) : 'Not Available'} detail={tasks.availability === 'available' ? `${formatNumber(tasks.total)} total · ${tasks.byStatus.running ?? 0} running` : undefined} onClick={go('Task Board')}/>
       <StatTile label="Scheduled jobs" value={availableCount(calendar)} detail={calendar.availability === 'available' ? `${calendar.active} active · ${calendar.paused} paused` : undefined} onClick={go('Calendar')}/>
@@ -50,8 +51,8 @@ export function Stats({ dashboard, pending = false, onNavigate }: { dashboard: D
       <article className="card">
         <p className="eyebrow">RUNTIME</p>
         <dl className="runtime-list">
-          <div><dt>Hermes profiles</dt><dd>{runtime.profiles.availability === 'available' ? runtime.profiles.data.length : 'Not Available'}</dd></div>
-          <div><dt>Gateways running</dt><dd>{runtime.profiles.availability === 'available' ? `${runtime.profiles.data.filter((profile) => profile.gateway === 'Running').length} of ${runtime.profiles.data.length}` : 'Not Available'}</dd></div>
+          <div><dt>Hermes profiles</dt><dd>{runtime.profiles.availability === 'available' ? runtime.profiles.data.length : 'Not Available'}{profilesStale && <> <span className="badge unknown">Stale</span></>}</dd></div>
+          <div><dt>Gateways running</dt><dd>{profilesStale ? 'Unknown' : runtime.profiles.availability === 'available' ? `${runtime.profiles.data.filter((profile) => profile.gateway === 'Running').length} of ${runtime.profiles.data.length}` : 'Not Available'}</dd></div>
           <div><dt>Models in use</dt><dd>{runtime.profiles.availability === 'available' ? [...new Set(runtime.profiles.data.map((profile) => profile.model).filter((model) => model !== 'Not configured'))].join(', ') || '—' : 'Not Available'}</dd></div>
           <div><dt>OpenCode</dt><dd>{runtime.openCode.availability === 'available' ? runtime.openCode.data : 'Not installed'}</dd></div>
         </dl>
@@ -66,6 +67,6 @@ export function Stats({ dashboard, pending = false, onNavigate }: { dashboard: D
         </dl>
       </article>
     </section>
-    <p className="card-note">Live reads from Hermes and OpenCode, cached server-side for 10 seconds and refreshed automatically.</p>
+    <p className="card-note">Live reads from Hermes and OpenCode, cached server-side (activity 10 seconds, profile and skill lists 60 seconds) and refreshed automatically.</p>
   </div>
 }

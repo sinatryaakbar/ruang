@@ -1,6 +1,6 @@
 export type Availability = 'available' | 'unavailable'
 export type GatewayState = 'Running' | 'Stopped' | 'Unknown'
-export interface Source<T> { availability: Availability; data: T; error?: { code: string; message: string } }
+export interface Source<T> { availability: Availability; data: T; error?: { code: string; message: string }; /** Last-known-good profile identities shown while the list cannot be refreshed. */ stale?: boolean; staleSince?: string }
 export interface RuntimeSnapshot {
   /** Every Hermes profile is an agent; `gateway` comes from `hermes profile list`. */
   profiles: Source<{ name: string; model: string; gateway: GatewayState }[]>
@@ -37,6 +37,8 @@ export interface OfficeStation {
   goal?: string
   /** Profile lock: `locked` withholds its private data in this browser, `unlocked` is opened with the PIN. */
   privacy?: 'locked' | 'unlocked'
+  /** Identity comes from the last-known-good profile list; state and activity are Unknown. */
+  stale?: boolean
   name: string
   role: string
   room: OfficeRoom
@@ -49,7 +51,7 @@ export interface OfficeStation {
   provenance: string
   freshness: string
 }
-export interface OfficeSummary { declared: number; active: number; idle: number; offline: number; unknown: number; gatewaysReachable: number; gatewaysDeclared: number }
+export interface OfficeSummary { declared: number; active: number; idle: number; offline: number; unknown: number; gatewaysReachable: number; gatewaysDeclared: number; stale?: boolean }
 export interface OfficeSnapshot { stations: OfficeStation[]; summary: OfficeSummary; fetchedAt: string }
 export interface UsageInsights {
   days: number

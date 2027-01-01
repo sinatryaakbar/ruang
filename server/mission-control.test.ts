@@ -1,13 +1,23 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActivitySnapshot, RuntimeSnapshot, TaskBoardSnapshot } from './mission-control.js'
 import {
+  CACHE_MS,
+  COMMAND_CONCURRENCY,
+  COMMAND_QUEUE_LIMIT,
+  COMMAND_TIMEOUT_MS,
+  CommandError,
+  KNOWLEDGE_CACHE_MS,
+  PROFILE_CACHE_MS,
+  PROFILE_FAILURE_RETRY_MS,
   collectActivity,
   collectCalendar,
   collectKnowledge,
+  collectProfiles,
   collectSnapshot,
   collectTaskBoard,
   buildOfficeSnapshot,
   buildOfficeSummary,
+  createCommandRunner,
   parseChannelStatus,
   parseGatewayStatus,
   parseProfiles,
@@ -376,5 +386,255 @@ describe('calendar across profiles', () => {
       return 'No scheduled jobs.\n'
     })
     expect(calls.flat()).not.toContain('--evil')
+  })
+})
+
+describe('command runner bounds', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('uses the approved timeout, concurrency and cache windows', () => {
+    expect(COMMAND_TIMEOUT_MS).toBe(20_000)
+    expect(COMMAND_CONCURRENCY).toBe(2)
+    expect(COMMAND_QUEUE_LIMIT).toBeGreaterThan(0)
+    expect(PROFILE_CACHE_MS).toBeGreaterThan(CACHE_MS)
+    expect(KNOWLEDGE_CACHE_MS).toBeGreaterThan(CACHE_MS)
+    expect(PROFILE_FAILURE_RETRY_MS).toBeLessThanOrEqual(8_000)
+  })
+
+  it('runs at most two commands at once and starts queued commands in FIFO order', async () => {
+    const started: string[] = []
+    const releases = new Map<string, () => void>()
+    const runner = createCommandRunner((_file, args) => new Promise((resolve) => {
+      started.push(args[0])
+      releases.set(args[0], () => resolve({ stdout: args[0] }))
+    }), { timeoutMs: 60_000 })
+
+    const calls = ['a', 'b', 'c', 'd'].map((name) => runner('hermes', [name]))
+    expect(started).toEqual(['a', 'b'])
+    releases.get('b')!()
+    await calls[1]
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toEqual(['a', 'b', 'c'])
+    releases.get('a')!()
+    releases.get('c')!()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toEqual(['a', 'b', 'c', 'd'])
+    releases.get('d')!()
+    await Promise.all(calls)
+    expect(started).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('rejects new work when the bounded queue is full instead of piling up', async () => {
+    const releases = new Map<string, () => void>()
+    const runner = createCommandRunner((_file, args) => new Promise((resolve) => {
+      releases.set(args[0], () => resolve({ stdout: args[0] }))
+    }), { timeoutMs: 60_000, concurrency: 2, queueLimit: 1 })
+
+    const calls = ['a', 'b', 'c'].map((name) => runner('hermes', [name]))
+    const overflow = runner('hermes', ['d'])
+    await expect(overflow).rejects.toMatchObject({ code: 'COMMAND_FAILED', message: 'Read queue is full.' })
+    releases.get('a')!()
+    releases.get('b')!()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    releases.get('c')!()
+    await Promise.all(calls)
+  })
+
+  it('times out a command 20s after it starts, not while it waits in the queue', async () => {
+    vi.useFakeTimers()
+    const started: string[] = []
+    const runner = createCommandRunner((_file, args) => {
+      started.push(args[0])
+      return new Promise(() => undefined)
+    })
+    const first = runner('hermes', ['block-1'])
+    const second = runner('hermes', ['block-2'])
+    const third = runner('hermes', ['target'])
+    first.catch(() => undefined)
+    second.catch(() => undefined)
+    expect(started).toEqual(['block-1', 'block-2'])
+
+    await vi.advanceTimersByTimeAsync(19_000)
+    expect(started).toEqual(['block-1', 'block-2'])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(first).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await expect(second).rejects.toMatchObject({ code: 'TIMEOUT' })
+    expect(started).toEqual(['block-1', 'block-2', 'target'])
+
+    await vi.advanceTimersByTimeAsync(19_000)
+    let settled = false
+    third.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(third).rejects.toMatchObject({ code: 'TIMEOUT' })
+  })
+})
+
+describe('shared profile source', () => {
+  afterEach(() => { vi.useRealTimers() })
+  const table = (names: string[]) => ` Profile    Model       Gateway\n ───────\n${names.map((name) => ` ${name.padEnd(8)} gpt-5.6    running`).join('\n')}\n`
+
+  it('shares one profile list across runtime and calendar, including concurrent cold starts', async () => {
+    let profileCalls = 0
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    const run = async (file: string, args: string[]) => {
+      if (args.join(' ') === 'profile list') {
+        profileCalls += 1
+        await wait
+        return table(['default', 'edith'])
+      }
+      if (file === 'opencode') return 'opencode 0.14.2'
+      return 'No scheduled jobs.\n'
+    }
+
+    const snapshot = collectSnapshot(run)
+    const calendar = collectCalendar(run)
+    release()
+    const [runtime, jobs] = await Promise.all([snapshot, calendar])
+
+    expect(profileCalls).toBe(1)
+    expect(runtime.profiles.data.map((profile) => profile.name)).toEqual(['default', 'edith'])
+    expect(jobs.jobs.availability).toBe('available')
+    expect(runtime.profiles.stale).toBeFalsy()
+  })
+
+  it('keeps last-known-good profiles as stale on timeout, then replaces them on recovery', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'))
+    let mode: 'good' | 'timeout' | 'recovered' = 'good'
+    let profileCalls = 0
+    const run = async (file: string, args: string[]) => {
+      if (args.join(' ') === 'profile list') {
+        profileCalls += 1
+        if (mode === 'timeout') throw new CommandError('Read timed out.', 'TIMEOUT')
+        return table(mode === 'good' ? ['default', 'edith'] : ['default', 'writer'])
+      }
+      if (file === 'opencode') return '0.14.2'
+      return 'No scheduled jobs.\n'
+    }
+
+    const initial = await collectSnapshot(run)
+    expect(initial.profiles.availability).toBe('available')
+    expect(initial.profiles.data.map((profile) => profile.name)).toEqual(['default', 'edith'])
+    await collectSnapshot(run)
+    expect(profileCalls).toBe(1)
+
+    mode = 'timeout'
+    vi.setSystemTime(Date.parse('2027-01-01T00:01:01.000Z'))
+    const stale = await collectSnapshot(run)
+    expect(stale.profiles).toMatchObject({ availability: 'available', stale: true, staleSince: '2027-01-01T00:00:00.000Z', error: { code: 'TIMEOUT' } })
+    expect(stale.profiles.data.map((profile) => profile.name)).toEqual(['default', 'edith'])
+    expect(profileCalls).toBe(2)
+
+    vi.setSystemTime(Date.parse('2027-01-01T00:01:03.000Z'))
+    const stillStale = await collectSnapshot(run)
+    expect(stillStale.profiles.stale).toBe(true)
+    expect(profileCalls).toBe(2)
+
+    mode = 'recovered'
+    vi.setSystemTime(Date.parse('2027-01-01T00:01:10.000Z'))
+    const recovered = await collectSnapshot(run)
+    expect(recovered.profiles.availability).toBe('available')
+    expect(recovered.profiles.stale).toBeFalsy()
+    expect(recovered.profiles.data.map((profile) => profile.name)).toEqual(['default', 'writer'])
+    expect(profileCalls).toBe(3)
+  })
+
+  it('allows a manual refresh to recover a stale profile list without waiting for the retry window', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'))
+    let fail = false
+    let profileCalls = 0
+    const run = async (file: string, args: string[]) => {
+      if (args.join(' ') === 'profile list') {
+        profileCalls += 1
+        if (fail) throw new CommandError('Read timed out.', 'TIMEOUT')
+        return table(['default', 'edith'])
+      }
+      if (file === 'opencode') return '0.14.2'
+      return 'No scheduled jobs.\n'
+    }
+
+    const initial = await collectSnapshot(run)
+    expect(initial.profiles.data.map((profile) => profile.name)).toEqual(['default', 'edith'])
+    fail = true
+    vi.setSystemTime(Date.parse('2027-01-01T00:01:01.000Z'))
+    const stale = await collectSnapshot(run)
+    expect(stale.profiles.stale).toBe(true)
+    expect(profileCalls).toBe(2)
+
+    fail = false
+    const refreshed = await collectProfiles(run, Date.now() + 8_000)
+    expect(refreshed.availability).toBe('available')
+    expect(refreshed.stale).toBeFalsy()
+    expect(profileCalls).toBe(3)
+  })
+
+  it('does not invent profiles on a cold timeout and recovers on a later attempt', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'))
+    let fail = true
+    let profileCalls = 0
+    const run = async (file: string, args: string[]) => {
+      if (args.join(' ') === 'profile list') {
+        profileCalls += 1
+        if (fail) throw new CommandError('Read timed out.', 'TIMEOUT')
+        return table(['default'])
+      }
+      if (file === 'opencode') return '0.14.2'
+      throw new Error('unexpected command')
+    }
+
+    const cold = await collectSnapshot(run)
+    expect(cold.profiles).toMatchObject({ availability: 'unavailable', data: [], error: { code: 'TIMEOUT' } })
+    expect(cold.profiles.stale).toBeFalsy()
+    await collectSnapshot(run)
+    expect(profileCalls).toBe(1)
+
+    fail = false
+    vi.setSystemTime(Date.parse('2027-01-01T00:00:10.000Z'))
+    const recovered = await collectSnapshot(run)
+    expect(recovered.profiles.availability).toBe('available')
+    expect(recovered.profiles.data.map((profile) => profile.name)).toEqual(['default'])
+    expect(profileCalls).toBe(2)
+  })
+})
+
+describe('stale profile office state', () => {
+  const fetchedAt = '2026-09-27T12:00:00.000Z'
+
+  it('forces stale Hermes profiles to Unknown without stale tasks or gateway liveness', () => {
+    const staleRuntime: RuntimeSnapshot = {
+      profiles: { availability: 'available', data: [{ name: 'default', model: 'm', gateway: 'Running' }, { name: 'edith', model: 'm', gateway: 'Running' }], stale: true, staleSince: '2026-09-27T11:59:00.000Z' },
+      openCode: { availability: 'unavailable', data: 'Unknown' },
+      fetchedAt,
+    }
+    const office = buildOfficeSnapshot(staleRuntime, {
+      tasks: { availability: 'available', data: [{ title: 'Stale task', status: 'running', assignee: 'default' }] },
+      fetchedAt,
+    }, { sessions: { availability: 'available', data: [] }, fetchedAt }, {
+      now: fetchedAt,
+      explicitStates: [{ station: 'default', state: 'Reviewing', expiresAt: '2026-09-27T12:00:10.000Z' }],
+      agentActivity: { agents: [{ profile: 'default', availability: 'available', active: true, kind: 'chat', label: 'Replying to a chat', mentionsOpenCode: false }], fetchedAt },
+    })
+
+    expect(office.stations.map((station) => ({ id: station.id, state: station.state, activity: station.activity, currentTask: station.currentTask, recentActivity: station.recentActivity, stale: station.stale, seat: station.seat }))).toEqual([
+      { id: 'default', state: 'Unknown', activity: '', currentTask: 'Not Available', recentActivity: 'Not Available', stale: true, seat: 1 },
+      { id: 'edith', state: 'Unknown', activity: '', currentTask: 'Not Available', recentActivity: 'Not Available', stale: true, seat: 2 },
+    ])
+    expect(office.stations[0].provenance).toContain('profile list stale')
+    expect(office.stations[0].provenance).not.toContain('Gateway Running')
+    expect(office.summary).toMatchObject({ declared: 2, active: 0, unknown: 2, gatewaysReachable: 0, gatewaysDeclared: 0, stale: true })
+    expect(JSON.stringify(office.stations)).not.toContain('Stale task')
+  })
+
+  it('does not invent profile stations when the cold profile list failed', () => {
+    const unavailable: RuntimeSnapshot = { profiles: { availability: 'unavailable', data: [] }, openCode: { availability: 'unavailable', data: 'Unknown' }, fetchedAt }
+    const office = buildOfficeSnapshot(unavailable, { tasks: { availability: 'available', data: [] }, fetchedAt }, { sessions: { availability: 'available', data: [] }, fetchedAt }, { now: fetchedAt })
+    expect(office.stations.filter((station) => station.stationType === 'profile')).toEqual([])
+    expect(office.summary.declared).toBe(0)
+    expect(office.summary.stale).toBeUndefined()
   })
 })
