@@ -148,13 +148,24 @@ describe('Office snapshot', () => {
     fetchedAt: '2026-09-27T12:00:00.000Z',
   }
 
+  it('labels the office crew without changing profile or OpenCode IDs', () => {
+    const profiles = { ...runtime.profiles, data: [...runtime.profiles.data, { ...runtime.profiles.data[0], name: 'edith' }] }
+    const office = buildOfficeSnapshot({ ...runtime, profiles },
+      { tasks: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt },
+      { sessions: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt })
+
+    expect(office.stations.map(({ id, name }) => [id, name])).toEqual([
+      ['default', 'ULTRON'], ['coder', 'coder'], ['edith', 'EDITH'], ['opencode', 'OpenCode'],
+    ])
+  })
+
   it('places the no-work crew in Lounge as server-managed Idle', () => {
     const office = buildOfficeSnapshot(runtime, { tasks: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt }, { sessions: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt }, { now: runtime.fetchedAt })
 
     expect(office.stations).toMatchObject([
-      { name: 'default', room: 'Lounge', roomPosition: 'lounge-seat-1', state: 'Idle' },
+      { name: 'ULTRON', room: 'Lounge', roomPosition: 'lounge-seat-1', state: 'Idle' },
       { name: 'coder', room: 'Lounge', roomPosition: 'lounge-seat-2', state: 'Idle' },
-      { name: 'opencode', room: 'Lounge', roomPosition: 'lounge-seat-3', state: 'Idle' },
+      { name: 'OpenCode', room: 'Lounge', roomPosition: 'lounge-seat-3', state: 'Idle' },
     ])
     expect(office.stations[2].provenance).toContain('OpenCode version availability is not a state signal')
     expect(office.stations[0].provenance).toContain('Ruang managed-idle placement policy')
@@ -171,9 +182,9 @@ describe('Office snapshot', () => {
     }, { sessions: { availability: 'available', data: [] }, fetchedAt: '2026-09-27T12:00:00.000Z' }, { now: runtime.fetchedAt })
 
     expect(office.stations).toMatchObject([
-      { id: 'default', name: 'default', role: 'Hermes profile', room: 'Lounge', state: 'Idle', currentTask: 'No attributed task', recentActivity: 'No attributed recent activity' },
+      { id: 'default', name: 'ULTRON', role: 'Hermes profile', room: 'Lounge', state: 'Idle', currentTask: 'No attributed task', recentActivity: 'No attributed recent activity' },
       { name: 'coder', room: 'Workspace', state: 'Reviewing', currentTask: 'Review the office', recentActivity: 'No attributed recent activity' },
-      { name: 'opencode', room: 'Lounge', state: 'Idle', currentTask: 'No attributed task' },
+      { name: 'OpenCode', room: 'Lounge', state: 'Idle', currentTask: 'No attributed task' },
     ])
   })
 
@@ -188,9 +199,9 @@ describe('Office snapshot', () => {
   it('maps office states to rooms and keeps unknown agents in a labelled neutral workspace position', () => {
     const office = buildOfficeSnapshot(runtime, { tasks: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt }, { sessions: { availability: 'available', data: [] }, fetchedAt: runtime.fetchedAt }, { now: runtime.fetchedAt })
     expect(office.stations).toMatchObject([
-      { name: 'default', room: 'Lounge', roomPosition: 'lounge-seat-1' },
+      { name: 'ULTRON', room: 'Lounge', roomPosition: 'lounge-seat-1' },
       { name: 'coder', room: 'Lounge', roomPosition: 'lounge-seat-2' },
-      { name: 'opencode', room: 'Lounge', roomPosition: 'lounge-seat-3' },
+      { name: 'OpenCode', room: 'Lounge', roomPosition: 'lounge-seat-3' },
     ])
   })
 
@@ -208,9 +219,9 @@ describe('Office snapshot', () => {
       fetchedAt: '2026-09-27T12:00:00.000Z',
     }, { sessions: { availability: 'unavailable', data: [], error: { code: 'COMMAND_FAILED', message: 'Read command was unavailable.' } }, fetchedAt: '2026-09-27T12:00:00.000Z' }, { now: runtime.fetchedAt })
 
-    expect(office.stations[0]).toMatchObject({ name: 'default', state: 'Working', currentTask: 'Active lead work', recentActivity: 'Not Available' })
+    expect(office.stations[0]).toMatchObject({ name: 'ULTRON', state: 'Working', currentTask: 'Active lead work', recentActivity: 'Not Available' })
     expect(office.stations.some((station) => station.state === 'Offline')).toBe(false)
-    expect(office.stations[2]).toMatchObject({ name: 'opencode', state: 'Unknown' })
+    expect(office.stations[2]).toMatchObject({ name: 'OpenCode', state: 'Unknown' })
   })
 
   it('does not turn unassigned work, generic sessions, gateway Running, or a version into active state', () => {
@@ -289,7 +300,36 @@ describe('office delegation stations', () => {
     expect(completedSeats).toEqual([1, 2])
   })
 
-  it('retains child parentProfile when runtime profiles list is unavailable', () => {
+  it('gives child workers unique short labels and keeps delegation goals in details only', () => {
+    const longGoal = `Refactor the billing pipeline ${'unbroken-instruction-'.repeat(20)}end`
+    const completedGoal = `Summarize the outage ${'another-unbroken-prompt-'.repeat(18)}tail`
+    const office = buildOfficeSnapshot(childRuntime, childBoard, childActivity, {
+      now: officeAt,
+      delegationChildren: [
+        { id: 'child:deleg_done3333:0', delegationId: 'deleg_done3333', index: 0, goal: completedGoal, status: 'interrupted', startedAt: '2026-12-01T09:00:00.000Z', completedAt: officeAt, parentProfile: 'default', provenance: 'Hermes per-child terminal log record' },
+        { id: 'child:deleg_first111:0', delegationId: 'deleg_first111', index: 0, goal: longGoal, status: 'running', startedAt: '2026-12-01T10:00:00.000Z', parentProfile: 'default', provenance: 'Hermes live delegation manifest' },
+        { id: 'child:deleg_second22:0', delegationId: 'deleg_second22', index: 0, goal: longGoal, status: 'running', startedAt: '2026-12-01T10:05:00.000Z', parentProfile: 'default', provenance: 'Hermes live delegation manifest' },
+      ],
+    })
+    const children = office.stations.filter((station) => station.stationType === 'child')
+
+    expect(Object.fromEntries(children.map((station) => [station.id, station.name]))).toEqual({
+      'child:deleg_done3333:0': 'Worker 01',
+      'child:deleg_first111:0': 'Worker 02',
+      'child:deleg_second22:0': 'Worker 03',
+    })
+    for (const station of children) {
+      expect(station.activity).toBe('')
+      const outsideDetails = JSON.stringify({ ...station, currentTask: undefined })
+      expect(outsideDetails).not.toContain('unbroken-instruction')
+      expect(outsideDetails).not.toContain('another-unbroken-prompt')
+    }
+    expect(children.find((station) => station.id === 'child:deleg_first111:0')?.currentTask).toBe(longGoal)
+    expect(children.find((station) => station.id === 'child:deleg_done3333:0')).toMatchObject({ state: 'Completed', completionStatus: 'interrupted', currentTask: completedGoal })
+    expect(children.find((station) => station.id === 'child:deleg_second22:0')).toMatchObject({ state: 'Working' })
+  })
+
+  it('retains child parentProfile when runtime profiles list is unavailable', async () => {
     const unavailableRuntime: RuntimeSnapshot = { profiles: { availability: 'unavailable', data: [] }, openCode: { availability: 'unavailable', data: 'Unknown' }, fetchedAt: officeAt }
     const office = buildOfficeSnapshot(unavailableRuntime, childBoard, childActivity, {
       now: officeAt,

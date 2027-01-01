@@ -49,4 +49,38 @@ describe('child work in the 2D office', () => {
     expect(host.querySelector('.office-detail-grid')?.textContent).toContain('2026-12-01T11:00:00.000Z')
     await act(async () => { root.unmount() })
   })
+
+  it('keeps child instructions out of 2D labels, speech, titles and the crew list', async () => {
+    const goal = `Refactor internal workflow ${'unbroken-instruction-'.repeat(30)}end`
+    const snapshot: OfficeSnapshot = {
+      stations: [
+        { id: 'default', name: 'default', role: 'Hermes profile', stationType: 'profile', room: 'Workspace', roomPosition: 'assigned-desk', state: 'Working', currentTask: 'Build office', recentActivity: 'Working', activity: 'Kanban: Build office', seat: 1, provenance: 'profile', freshness: at },
+        { id: 'child:deleg_a1b2c3d4:0', name: 'Worker 01', role: 'Child agent · default', stationType: 'child', parentProfile: 'default', room: 'Workspace', roomPosition: 'child-desk', state: 'Working', currentTask: goal, recentActivity: 'Manifest status: running', activity: '', manifestReportedRunning: true, seat: 1, provenance: 'Hermes manifest', freshness: 'Started 2026-12-01T10:00:00.000Z' },
+      ],
+      summary: { declared: 1, active: 1, idle: 0, offline: 0, unknown: 0, gatewaysReachable: 1, gatewaysDeclared: 1 }, fetchedAt: at,
+    }
+    vi.stubGlobal('fetch', vi.fn((path: string) => Promise.resolve(new Response(JSON.stringify(path === '/api/office' ? snapshot : path === '/api/activity' ? activity : channels)))))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    await act(async () => { root.render(<Office/>); await Promise.resolve() })
+
+    const station = host.querySelector<HTMLButtonElement>('.child-workers .pixel-station')!
+    expect(station.textContent).toContain('Worker 01')
+    expect(station.textContent).not.toContain(goal)
+    expect(station.getAttribute('aria-label')).not.toContain(goal)
+    expect(station.getAttribute('title')).not.toContain(goal)
+    expect(station.querySelector('.speech')).toBeNull()
+
+    const panelButton = [...host.querySelectorAll<HTMLButtonElement>('.panel-toggle')].find((button) => button.textContent?.includes('Panel'))!
+    await act(async () => { panelButton.click() })
+    const crewRow = host.querySelector<HTMLElement>('.crew-row.child-row')!
+    expect(crewRow.textContent).toContain('Worker 01')
+    expect(crewRow.textContent).not.toContain(goal)
+    expect(crewRow.getAttribute('aria-label')).not.toContain(goal)
+
+    await act(async () => { station.click() })
+    expect(host.querySelector('#office-detail-title')?.textContent).toBe('Worker 01')
+    expect(host.querySelector('.office-detail-grid')?.textContent).toContain(goal)
+    await act(async () => { root.unmount() })
+  })
 })

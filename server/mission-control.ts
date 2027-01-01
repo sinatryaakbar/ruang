@@ -900,6 +900,12 @@ export function buildOfficeSummary(stations: OfficeStation[], runtime: RuntimeSn
   }
 }
 
+/** Short human labels for child workers, stable across polls and unique across delegations and rooms. */
+function childWorkerLabels(children: DelegationChild[]): Map<string, string> {
+  const ordered = [...children].sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.delegationId.localeCompare(b.delegationId) || a.index - b.index || a.id.localeCompare(b.id))
+  return new Map(ordered.map((child, position) => [child.id, `Worker ${String(position + 1).padStart(2, '0')}`]))
+}
+
 function liveState(agent: AgentSpec, snapshot: AgentActivitySnapshot | undefined): { state: OfficeState; probe?: AgentActivity; known: boolean } {
   if (!snapshot) return { state: 'Unknown', known: true }
   if (!agent.profile) {
@@ -911,6 +917,8 @@ function liveState(agent: AgentSpec, snapshot: AgentActivitySnapshot | undefined
   if (!probe || probe.availability === 'unavailable') return { state: 'Unknown', probe, known: false }
   return { state: probe.active ? (probe.kind === 'chat' ? 'Collaborating' : 'Working') : 'Unknown', probe, known: true }
 }
+
+const officeNames = new Map([['default', 'ULTRON'], ['edith', 'EDITH'], ['opencode', 'OpenCode']])
 
 export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSnapshot, activity: ActivitySnapshot, options: OfficeBuildOptions = {}): OfficeSnapshot {
   const fetchedAt = new Date().toISOString()
@@ -949,7 +957,7 @@ export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSn
     return {
       id: agent.id,
       stationType: 'profile',
-      name: agent.id,
+      name: officeNames.get(agent.id) ?? agent.id,
       role: agent.role,
       ...roomForState(state, index),
       seat: index + 1,
@@ -962,24 +970,25 @@ export function buildOfficeSnapshot(runtime: RuntimeSnapshot, board: TaskBoardSn
     }
   })
   const profiles = runtime.profiles.availability === 'available' ? runtime.profiles.data.map((profile) => profile.name) : []
+  const delegationChildren = options.delegationChildren ?? []
+  const workerLabels = childWorkerLabels(delegationChildren)
   let activeChildSeat = 0
   let completedChildSeat = 0
-  const children = (options.delegationChildren ?? []).flatMap((child): OfficeStation[] => {
+  const children = delegationChildren.flatMap((child): OfficeStation[] => {
     const parentProfile = child.parentProfile && (profiles.length === 0 || profiles.includes(child.parentProfile)) ? child.parentProfile : undefined
     const completed = Boolean(child.completedAt)
     const parentLabel = parentProfile ?? 'Unknown parent'
-    const activity = completed ? `Finished · ${child.status}` : `Working · ${child.goal}`
     return [{
       id: child.id,
       stationType: 'child',
-      name: child.goal || `Child ${child.index + 1}`,
+      name: workerLabels.get(child.id) ?? 'Worker',
       role: `Child agent · ${parentLabel}`,
       room: completed ? 'Selesai' : 'Workspace',
       roomPosition: completed ? 'completed-area' : 'child-desk',
       state: completed ? 'Completed' : 'Working',
       currentTask: child.goal,
       recentActivity: completed ? child.completedAt! : 'Manifest status: running (process unverified)',
-      activity,
+      activity: '',
       seat: completed ? ++completedChildSeat : ++activeChildSeat,
       provenance: `${child.provenance}; status reflects manifest/log, not process verification`,
       freshness: `Started ${child.startedAt}${child.completedAt ? `; completed ${child.completedAt}` : ''}`,
