@@ -65,20 +65,87 @@ describe('Hermes delegation live reader', () => {
     void offset
   })
 
-  it('keeps terminal children only through the preceding 24 hours using each log timestamp', async () => {
+  it('keeps terminal children only through the preceding 6 hours using each log timestamp', async () => {
     const base = await setup()
-    const recentStart = localWallClock('2026-12-01T10:00:00Z').stamp
-    const recentEnd = localWallClock('2026-12-01T11:00:00Z')
-    const oldStart = localWallClock('2026-11-30T10:00:00Z').stamp
-    const oldEnd = localWallClock('2026-11-30T11:59:59Z')
-    const recent = await writeDelegation(base, 'deleg_recent1', [{ index: 0, goal: 'Recent', status: 'completed' }], { started: recentStart, completed: '2026-12-01 11:59:59' })
-    const old = await writeDelegation(base, 'deleg_old1234', [{ index: 0, goal: 'Old', status: 'completed' }], { started: oldStart, completed: '2026-12-01 11:59:59' })
-    await writeEndLog(recent, 0, `${recentEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T11:00:01Z'))
-    await writeEndLog(old, 0, `${oldEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-11-30T11:59:59Z'))
+    const recentStart = localWallClock('2026-12-01T04:00:00Z').stamp
+    const recentEnd = localWallClock('2026-12-01T06:30:00Z')
+    const oldStart = localWallClock('2026-12-01T04:00:00Z').stamp
+    const oldEnd = localWallClock('2026-12-01T05:59:59Z')
+    const recent = await writeDelegation(base, 'deleg_recent1', [{ index: 0, goal: 'Recent', status: 'completed' }], { started: recentStart, completed: '2026-12-01 06:30:00' })
+    const old = await writeDelegation(base, 'deleg_old1234', [{ index: 0, goal: 'Old', status: 'completed' }], { started: oldStart, completed: '2026-12-01 05:59:59' })
+    await writeEndLog(recent, 0, `${recentEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T06:30:01Z'))
+    await writeEndLog(old, 0, `${oldEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T06:00:00Z'))
 
     const children = await collectDelegationChildren(base, NOW.getTime())
 
     expect(children.map((child) => child.goal)).toEqual(['Recent'])
+  })
+
+  it('keeps a terminal child at exactly 6 hours and excludes one 1 second beyond', async () => {
+    const base = await setup()
+    const started = localWallClock('2026-12-01T04:00:00Z').stamp
+    const atBoundary = await writeDelegation(base, 'deleg_bound6h', [{ index: 0, goal: 'Exactly six hours', status: 'completed' }], { started })
+    const beyond = await writeDelegation(base, 'deleg_beyond6', [{ index: 0, goal: 'Six hours one second', status: 'completed' }], { started })
+    const atBoundaryEnd = localWallClock('2026-12-01T06:00:00Z')
+    const beyondEnd = localWallClock('2026-12-01T05:59:59Z')
+    await writeEndLog(atBoundary, 0, `${atBoundaryEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T06:00:01Z'))
+    await writeEndLog(beyond, 0, `${beyondEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T06:00:00Z'))
+
+    const children = await collectDelegationChildren(base, NOW.getTime())
+
+    expect(children.map((child) => child.goal)).toEqual(['Exactly six hours'])
+    expect(children[0]?.completedAt).toBe('2026-12-01T06:00:00.000Z')
+  })
+
+  it('keeps every non-running terminal status within 6 hours and drops those older', async () => {
+    const base = await setup()
+    const started = localWallClock('2026-12-01T04:00:00Z').stamp
+    const recentEnd = localWallClock('2026-12-01T07:00:00Z')
+    const statuses = ['completed', 'interrupted', 'failed', 'error', 'timeout', 'stalled', 'unknown']
+    const directory = await writeDelegation(base, 'deleg_statuses', [
+      ...statuses.map((status, index) => ({ index, goal: `Recent ${status}`, status })),
+      { index: statuses.length, goal: 'Old failed', status: 'failed' },
+    ], { started })
+    for (const [index, status] of statuses.entries()) {
+      await writeEndLog(directory, index, `${recentEnd.clock} final    | end status=${status} exit_reason=${status}`, new Date('2026-12-01T07:00:01Z'))
+    }
+    const oldEnd = localWallClock('2026-12-01T04:59:59Z')
+    await writeEndLog(directory, statuses.length, `${oldEnd.clock} final    | end status=failed exit_reason=failed`, new Date('2026-12-01T05:00:00Z'))
+
+    const children = await collectDelegationChildren(base, NOW.getTime())
+
+    expect(children.map((child) => child.goal)).toEqual(statuses.map((status) => `Recent ${status}`))
+    expect(children.map((child) => child.status)).toEqual(statuses)
+  })
+
+  it('anchors terminal retention on completedAt even when the log was written more recently', async () => {
+    const base = await setup()
+    const started = localWallClock('2026-12-01T04:00:00Z').stamp
+    const older = await writeDelegation(base, 'deleg_oldlog11', [{ index: 0, goal: 'Touched log older finish', status: 'completed' }], { started })
+    const recent = await writeDelegation(base, 'deleg_recent11', [{ index: 0, goal: 'Recent finish', status: 'completed' }], { started })
+    const olderEnd = localWallClock('2026-12-01T05:00:00Z')
+    const recentEnd = localWallClock('2026-12-01T11:00:00Z')
+    await writeEndLog(older, 0, `${olderEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T10:00:00Z'))
+    await writeEndLog(recent, 0, `${recentEnd.clock} final    | end status=completed exit_reason=completed`, new Date('2026-12-01T11:00:01Z'))
+
+    const children = await collectDelegationChildren(base, NOW.getTime())
+
+    expect(children.map((child) => child.goal)).toEqual(['Recent finish'])
+  })
+
+  it('keeps running children for 24 hours from their last log activity regardless of start time', async () => {
+    const base = await setup()
+    const started = localWallClock('2026-11-29T05:00:00Z').stamp
+    const active = await writeDelegation(base, 'deleg_active1', [{ index: 0, goal: 'Active long runner', status: 'running' }], { started })
+    const stale = await writeDelegation(base, 'deleg_stale1x', [{ index: 0, goal: 'Stale long runner', status: 'running' }], { started })
+    await writeFile(join(active, 'task-0.log'), '(append-only)\nstill working\n')
+    await writeFile(join(stale, 'task-0.log'), '(append-only)\nstill working\n')
+    await utimes(join(active, 'task-0.log'), new Date('2026-11-30T12:00:00Z'), new Date('2026-11-30T12:00:00Z'))
+    await utimes(join(stale, 'task-0.log'), new Date('2026-11-30T11:59:59Z'), new Date('2026-11-30T11:59:59Z'))
+
+    const children = await collectDelegationChildren(base, NOW.getTime())
+
+    expect(children.map((child) => child.goal)).toEqual(['Active long runner'])
   })
 
   it('excludes terminal entries whose logs are missing, malformed, or point outside the delegation directory', async () => {
@@ -138,7 +205,7 @@ describe('Hermes delegation live reader', () => {
     const directory = await writeDelegation(base, 'deleg_midnight', [{ index: 0, goal: 'Night work', status: 'interrupted' }], { started })
     await writeEndLog(directory, 0, `${ended.clock} final    | end status=interrupted exit_reason=interrupted`, new Date('2026-12-01T00:02:01Z'))
 
-    const children = await collectDelegationChildren(base, NOW.getTime())
+    const children = await collectDelegationChildren(base, Date.parse('2026-12-01T03:00:00Z'))
 
     expect(children[0]?.completedAt).toBe('2026-12-01T00:02:00.000Z')
   })

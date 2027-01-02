@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { AISLE_Z, assignChildDesks, BUILDING, DESKS, ENTRANCE_X, GAME_DOOR, GAME_LANE_Z, GAME_ROOM, IDLE_ROUTE, IDLE_STOPS, IDLE_STOP_MS, LOUNGE_LANE_X, LOUNGE_SEATS, MEETING_DOOR_X, MEETING_ROOM_MIN_Z, PAN_BOUNDS, WORKER_FLOOR, WORKER_FREE_DESKS, WORKER_LOUNGE_TABLE_SCALE, WORKER_SIGNS, controlsKey, createLayout, idlePlan, meetingSeat, occupiedProfileDesks, SIDE_LANE_X, SIDEWALK_Z, clampTarget, idleStop, placementFor, stationBadge, walkPath, walkPath3, FLOOR_HEIGHT, FLOOR3_HEIGHT, STAIRS, STAIRS_L3, BALCONY, floorOf, floorElevation, trees, type Vec3 } from './office3d-layout.ts'
+import { AISLE_Z, assignChildDesks, BUILDING, DESKS, ENTRANCE_X, GAME_DOOR, GAME_LANE_Z, GAME_ROOM, IDLE_ROUTE, IDLE_STOPS, IDLE_STOP_MS, LOUNGE_LANE_X, LOUNGE_SEATS, MEETING_DOOR_X, MEETING_ROOM_MIN_Z, PAN_BOUNDS, WORKER_DESK_AISLE_Z, WORKER_DESK_CAPACITY, WORKER_FRONT_LANE_Z, WORKER_FREE_DESKS, WORKER_LANDING_X, WORKER_LOUNGE_SEATS_CAPACITY, WORKER_LOUNGE_TABLE_SCALE, WORKER_PAGE_MS, WORKER_SIGNS, WORKER_SPINE_X, controlsKey, createLayout, idlePlan, meetingSeat, occupiedProfileDesks, SIDE_LANE_X, SIDEWALK_Z, clampTarget, idleStop, placementFor, stationBadge, walkPath, walkPath3, FLOOR_HEIGHT, FLOOR3_HEIGHT, STAIRS, STAIRS_L3, BALCONY, floorOf, floorElevation, trees, type Vec3 } from './office3d-layout.ts'
 
 type Box = { minX: number; maxX: number; minZ: number; maxZ: number }
 const WORKER_STAIRWELL: Box = { minX: STAIRS_L3.lowX - 0.2, maxX: STAIRS_L3.highX + 0.9, minZ: STAIRS.z - STAIRS.width / 2 - 0.2, maxZ: STAIRS.z + STAIRS.width / 2 + 0.2 }
 const overlaps = (box: Box, other: Box) => box.minX < other.maxX && box.maxX > other.minX && box.minZ < other.maxZ && box.maxZ > other.minZ
 const deskBox = ([x, , z]: Vec3, margin = 0): Box => ({ minX: x - 0.95 - margin, maxX: x + 0.95 + margin, minZ: z - 0.475 - margin, maxZ: z + 0.475 + margin })
 const seatBox = ([x, , z]: Vec3, margin = 0): Box => ({ minX: x - 0.28 - margin, maxX: x + 0.28 + margin, minZ: z - 0.28 - margin, maxZ: z + 0.28 + margin })
-const frontClusters = (layout: ReturnType<typeof createLayout>) => layout.workerLoungeClusters.filter(({ center: [, z] }) => z > 2.5)
-const backClusters = (layout: ReturnType<typeof createLayout>) => layout.workerLoungeClusters.filter(({ center: [, z] }) => z <= 2.5)
+type Layout = ReturnType<typeof createLayout>
+type Cluster = Layout['workerLoungeClusters'][number]
+const backClusters = (layout: Layout) => layout.workerLoungeClusters.filter(({ center: [, z] }) => z < -2)
+const rightClusters = (layout: Layout) => layout.workerLoungeClusters.filter(({ center: [x, z] }) => x > 0 && z >= -2 && z <= 1)
+const frontClusters = (layout: Layout) => layout.workerLoungeClusters.filter(({ center: [x, z] }) => z > 1 && x > 0)
+const frontLeftClusters = (layout: Layout) => layout.workerLoungeClusters.filter(({ center: [x, z] }) => x < 0 && z > -2)
+const clusterCount = (layout: Layout, zone: 'back' | 'right' | 'front' | 'frontLeft') => zone === 'back' ? backClusters(layout).length : zone === 'right' ? rightClusters(layout).length : zone === 'front' ? frontClusters(layout).length : frontLeftClusters(layout).length
+const rugIndexFor = (cluster: Cluster) => cluster.center[1] < -2 ? 0 : cluster.center[0] < 0 ? 3 : cluster.center[1] <= 1 ? 1 : 2
+const clusterForSeat = (layout: Layout, position: Vec3) => layout.workerLoungeClusters.find((cluster) => contains(cluster.bounds, position))
 const contains = (box: Box, position: Vec3) => position[0] >= box.minX && position[0] <= box.maxX && position[2] >= box.minZ && position[2] <= box.maxZ
 const covers = (outer: Box, inner: Box) => outer.minX <= inner.minX && outer.maxX >= inner.maxX && outer.minZ <= inner.minZ && outer.maxZ >= inner.maxZ
 
@@ -75,7 +82,7 @@ describe('3D office placement', () => {
     const placed = Array.from({ length: 4 }, (_, index) => placementFor(station({ id: `child:${index}`, stationType: 'child', seat: index + 1, state: 'Working', roomPosition: 'child-desk' }), layout))
     expect(new Set(placed.map((item) => item.position.join(','))).size).toBe(4)
     expect(placed.map((item) => floorOf(item.position))).toEqual([1, 1, 3, 3])
-    expect(layout.workerDesks).toHaveLength(2 + WORKER_FREE_DESKS)
+    expect(layout.workerDesks).toHaveLength(WORKER_FREE_DESKS)
     expect(layout.workerWorkSpots).toHaveLength(2)
     expect(placed[2].position).toEqual(layout.workerWorkSpots[0])
     expect(placed[3].position).toEqual(layout.workerWorkSpots[1])
@@ -112,7 +119,7 @@ describe('3D office placement', () => {
     expect(floorOf(evicted.position)).toBe(3)
     expect(evicted.position).toEqual(after.workerWorkSpots[0])
     expect(after.workerWorkSpots).toHaveLength(1)
-    expect(after.workerDesks).toHaveLength(1 + WORKER_FREE_DESKS)
+    expect(after.workerDesks).toHaveLength(WORKER_FREE_DESKS)
     const staying = placementFor(station({ stationType: 'child', seat: 2, state: 'Working', roomPosition: 'child-desk' }), after)
     expect(staying.position).toEqual([after.desks[1][0], 0, after.desks[1][2] - 0.75])
     // Walking from the old desk to the new one climbs both flights of the stairwell.
@@ -212,25 +219,41 @@ describe('3D office placement', () => {
     expect(zero.desks).toHaveLength(1)
   })
 
-  it('13b keeps every active and completed worker on a unique seat for 1..24+ children', () => {
+  it('13b keeps every visible active and completed worker on a unique seat and pages any overflow', () => {
     for (const profileCount of [1, 4, 6]) {
       for (const occupied of [[], [1], [1, 2, 3, 4, 5, 6].slice(0, profileCount)]) {
         for (const childCount of [1, 2, 11, 12, 13, 24, 25, 30]) {
-          const layout = createLayout(profileCount, childCount, 24, occupied)
-          const active = Array.from({ length: childCount }, (_, index) => placementFor(station({ id: `child:active:${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
-          const done = Array.from({ length: 24 }, (_, index) => placementFor(station({ id: `child:done:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout))
-          expect(new Set(active.map((item) => item.position.join(','))).size).toBe(childCount)
-          expect(new Set(done.map((item) => item.position.join(','))).size).toBe(24)
-          const all = [...active, ...done]
-          expect(new Set(all.map((item) => item.position.join(','))).size).toBe(childCount + 24)
           const freeDesks = profileCount - occupied.length
-          for (const [index, item] of active.entries()) {
-            expect(item.seated).toBe(true)
-            expect(floorOf(item.position)).toBe(index < freeDesks ? 1 : 3)
+          const overflow = Math.max(0, childCount - freeDesks)
+          const pages = Math.max(1, Math.ceil(overflow / WORKER_DESK_CAPACITY))
+          for (let page = 0; page < pages; page += 1) {
+            const layout = createLayout(profileCount, childCount, 24, occupied, [], page)
+            const active = Array.from({ length: childCount }, (_, index) => placementFor(station({ id: `child:active:${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
+            const done = Array.from({ length: 24 }, (_, index) => placementFor(station({ id: `child:done:${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout))
+            const shownActive = active.filter((item) => !item.hidden)
+            const shownDone = done.filter((item) => !item.hidden)
+            expect(shownDone.length).toBeLessThanOrEqual(24)
+            if (page === 0) expect(shownDone).toHaveLength(24)
+            expect(new Set(shownActive.map((item) => item.position.join(','))).size).toBe(shownActive.length)
+            expect(new Set(shownDone.map((item) => item.position.join(','))).size).toBe(shownDone.length)
+            const all = [...shownActive, ...shownDone]
+            expect(new Set(all.map((item) => item.position.join(','))).size).toBe(all.length)
+            for (const [index, item] of active.entries()) {
+              expect(item.seated).toBe(true)
+              expect(floorOf(item.position)).toBe(index < freeDesks ? 1 : 3)
+            }
+            for (const item of done) expect(floorOf(item.position)).toBe(3)
+            expect(layout.workerWorkSpots).toHaveLength(overflow)
+            expect(layout.workerDesks).toHaveLength(WORKER_FREE_DESKS)
           }
-          for (const item of done) expect(floorOf(item.position)).toBe(3)
-          expect(layout.workerWorkSpots).toHaveLength(Math.max(0, childCount - freeDesks))
-          expect(layout.workerDesks).toHaveLength(Math.max(0, childCount - freeDesks) + WORKER_FREE_DESKS)
+          // Every overflow worker appears on exactly one page.
+          const seen = new Set<number>()
+          for (let page = 0; page < pages; page += 1) {
+            const layout = createLayout(profileCount, childCount, 0, occupied, [], page)
+            const active = Array.from({ length: childCount }, (_, index) => placementFor(station({ id: `a${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
+            active.forEach((item, index) => { if (!item.hidden && index >= freeDesks) seen.add(index) })
+          }
+          expect(seen.size).toBe(overflow)
         }
       }
     }
@@ -499,9 +522,9 @@ describe('lantai 3 Ruang Worker', () => {
     expect(lastGround).toBeGreaterThan(-1)
     expect(down.slice(lastGround).every(([, y]) => y === 0)).toBe(true)
     expect(down.at(-1)).toEqual(desk)
-    // Two completed children sit one in the front lounge and one in the back-right lounge.
-    expect(layout.workerLoungeSeats[0].position[2]).toBeGreaterThan(2.5)
-    expect(layout.workerLoungeSeats[1].position[2]).toBeLessThan(1)
+    // Two completed children sit one in the front-right group and one in the back row.
+    expect(layout.workerLoungeSeats[0].position[2]).toBeGreaterThan(1.5)
+    expect(layout.workerLoungeSeats[1].position[2]).toBeLessThan(-2)
     for (const loungeSeat of layout.workerLoungeSeats.map((seat) => seat.position)) {
       const fromGround = walkPath3(desk, loungeSeat, layout)
       expect(fromGround.at(-1)).toEqual(loungeSeat)
@@ -518,194 +541,249 @@ describe('lantai 3 Ruang Worker', () => {
     expect(walkPath3([-3, FLOOR_HEIGHT, 0.4], balcony, layout).at(-1)).toEqual(balcony)
   })
 
-  it('furnishes twelve genuinely empty desk setups in a 3 x 4 block at the back left', () => {
-    expect(WORKER_FREE_DESKS).toBe(12)
-    for (const profileCount of [1, 3, 6]) {
-      const occupiedSets = [[], [1], [1, 2, 3].slice(0, profileCount)] as number[][]
-      for (const occupied of occupiedSets) {
-        const free = profileCount - occupied.length
-        for (const overflow of [0, 1, 2, 5, 9, 12]) {
-          const layout = createLayout(profileCount, free + overflow, 0, occupied)
-          expect(layout.workerWorkSpots).toHaveLength(overflow)
-          expect(layout.workerDesks).toHaveLength(overflow + WORKER_FREE_DESKS)
-          const spare = layout.workerDesks.slice(overflow)
-          expect(spare).toHaveLength(WORKER_FREE_DESKS)
-          // 3 rows x 4 columns at the back left: exact grid coordinates.
-          expect([...new Set(spare.map(([x]) => x))].sort((a, b) => a - b)).toEqual([-10.15, -7.85, -5.55, -3.25])
-          expect([...new Set(spare.map(([, , z]) => z))].sort((a, b) => a - b)).toEqual([-5, -2.7, -0.4])
-          for (const [x, y, z] of spare) {
-            expect(y).toBe(FLOOR3_HEIGHT)
-            expect(x).toBeLessThan(-2.3)
-            expect(z).toBeLessThan(0.1)
-            expect(overlaps(deskBox([x, y, z]), WORKER_STAIRWELL)).toBe(false)
-            expect(x).toBeGreaterThanOrEqual(layout.workerFloor.minX + 0.3)
-            expect(x).toBeLessThanOrEqual(layout.workerFloor.maxX - 0.3)
-            expect(z).toBeGreaterThanOrEqual(layout.workerFloor.minZ + 0.3)
-            expect(z).toBeLessThanOrEqual(layout.workerFloor.maxZ - 0.3)
-          }
-          // Active desks line up one-to-one with work spots; spare desks and their chairs are
-          // always empty: no work spot, child seat or chair lands on them.
-          for (let index = 0; index < overflow; index += 1) {
-            expect(layout.workerWorkSpots[index]).toEqual([layout.workerDesks[index][0], FLOOR3_HEIGHT, layout.workerDesks[index][2] - 0.75])
-          }
-          const taken = new Set([...layout.workerWorkSpots, ...layout.childWorkSpots].map((point) => point.join(',')))
-          for (const desk of spare) {
-            const chair: Vec3 = [desk[0], FLOOR3_HEIGHT, desk[2] - 0.75]
-            expect(taken.has(desk.join(','))).toBe(false)
-            expect(taken.has(chair.join(','))).toBe(false)
-            expect(layout.workerDesks.some((other) => other[0] === chair[0] && other[2] === chair[2])).toBe(false)
-            for (const other of layout.workerDesks) {
-              if (other === desk) continue
-              expect(overlaps(seatBox(chair), deskBox(other))).toBe(false)
-            }
-            expect(overlaps(seatBox(chair), WORKER_STAIRWELL)).toBe(false)
+  it('keeps the floor-3 plate inside the building footprint and never grows it for any count', () => {
+    for (const profiles of [1, 3, 6, 12]) {
+      const base = createLayout(profiles, 0, 0)
+      for (const occupied of [[], [1]] as number[][]) {
+        for (const active of [0, 1, 6, 9, 24, 40]) {
+          for (const completed of [0, 1, 20, 26, 32, 40, 60]) {
+            const layout = createLayout(profiles, active, completed, occupied)
+            expect(layout.workerFloor).toEqual(layout.building)
+            expect(layout.workerFloor.minX).toBeGreaterThanOrEqual(layout.building.minX)
+            expect(layout.workerFloor.maxX).toBeLessThanOrEqual(layout.building.maxX)
+            expect(layout.workerFloor.minZ).toBeGreaterThanOrEqual(layout.building.minZ)
+            expect(layout.workerFloor.maxZ).toBeLessThanOrEqual(layout.building.maxZ)
+            expect(layout.workerFloor).toEqual(base.workerFloor)
+            expect(layout.camera).toEqual(base.camera)
+            expect(controlsKey(layout)).toBe(controlsKey(base))
           }
         }
       }
     }
   })
 
-  it('keeps the twelve free desks fixed and existing workers in place as more arrive or get evicted', () => {
-    const spare = createLayout(3, 0, 0, [1, 2, 3]).workerDesks
-    expect(spare).toHaveLength(12)
-    for (let overflow = 1; overflow <= 10; overflow += 1) {
+  it('furnishes six workstations in a 3 x 2 block inside the building, used first by active overflow', () => {
+    expect(WORKER_FREE_DESKS).toBe(6)
+    expect(WORKER_DESK_CAPACITY).toBe(6)
+    const empty = createLayout(3, 0, 0)
+    expect(empty.workerDesks).toHaveLength(6)
+    expect(empty.workerWorkSpots).toHaveLength(0)
+    expect([...new Set(empty.workerDesks.map(([x]) => x))].sort((a, b) => a - b)).toHaveLength(3)
+    expect([...new Set(empty.workerDesks.map(([, , z]) => z))].sort((a, b) => a - b)).toHaveLength(2)
+    for (const [x, y, z] of empty.workerDesks) {
+      expect(y).toBe(FLOOR3_HEIGHT)
+      expect(x).toBeGreaterThanOrEqual(empty.workerFloor.minX + 0.19)
+      expect(x).toBeLessThanOrEqual(empty.workerFloor.maxX - 0.19)
+      expect(z).toBeGreaterThanOrEqual(empty.workerFloor.minZ + 0.19)
+      expect(z).toBeLessThanOrEqual(empty.workerFloor.maxZ - 0.19)
+      expect(overlaps(deskBox([x, y, z]), WORKER_STAIRWELL)).toBe(false)
+    }
+    // Active overflow fills the six workstations first, in stable order, with no second reserved block.
+    for (const overflow of [1, 2, 5, 6]) {
       const layout = createLayout(3, overflow, 0, [1, 2, 3])
-      const before = createLayout(3, overflow - 1, 0, [1, 2, 3])
-      expect(layout.workerDesks.slice(overflow)).toEqual(spare)
+      expect(layout.workerDesks).toHaveLength(6)
+      expect(layout.workerWorkSpots).toHaveLength(overflow)
+      for (let index = 0; index < overflow; index += 1) {
+        expect(layout.workerWorkSpots[index]).toEqual([layout.workerDesks[index][0], FLOOR3_HEIGHT, layout.workerDesks[index][2] - 0.75])
+      }
+      const before = createLayout(3, Math.max(0, overflow - 1), 0, [1, 2, 3])
       expect(layout.workerWorkSpots.slice(0, overflow - 1)).toEqual(before.workerWorkSpots)
-      expect(layout.workerDesks.slice(0, overflow - 1)).toEqual(before.workerDesks.slice(0, overflow - 1))
+      expect(layout.workerDesks).toEqual(before.workerDesks)
     }
-    // After an eviction the single active desk stays and the twelve free desks are unchanged.
-    const assigned = assignChildDesks(3, 2, [1], [1, 2])
-    expect(assigned).toEqual([0, 2])
-    const after = createLayout(3, 2, 0, [1], assigned)
-    expect(after.workerWorkSpots).toHaveLength(1)
-    expect(after.workerDesks.slice(1)).toEqual(spare)
+    // A seventh overflow worker reuses the six workstations by paging instead of adding desks.
+    const seven = createLayout(3, 7, 0, [1, 2, 3])
+    expect(seven.workerDesks).toHaveLength(6)
+    expect(seven.workerWorkSpots).toHaveLength(7)
+    expect(seven.workerDeskPages).toBe(2)
   })
 
-  it('places three well-separated groups of four in a single front row up to the stairwell', () => {
-    const layout = createLayout(3, 0, 12, [1, 2, 3])
-    const front = frontClusters(layout)
-    expect(front).toHaveLength(3)
-    expect(front.reduce((count, cluster) => count + cluster.seats.length, 0)).toBe(12)
-    const centers = front.map(({ center }) => center).sort((a, b) => a[0] - b[0])
-    expect(centers.map(([x]) => x)).toEqual([-9.45, -4.85, -0.15])
-    expect(centers.map(([, z]) => z)).toEqual([3.95, 3.75, 4])
-    // One horizontal row across the front left, with a little informal variation in z.
-    expect(Math.max(...centers.map(([, z]) => z)) - Math.min(...centers.map(([, z]) => z))).toBeLessThan(0.5)
-    const maxDeskZ = Math.max(...layout.workerDesks.map(([, , z]) => z + 0.475))
-    const maxDeskChairZ = Math.max(...layout.workerWorkSpots.map(([, , z]) => z + 0.28))
-    for (const cluster of front) {
-      expect(cluster.seats).toHaveLength(4)
-      expect(cluster.bounds.minZ).toBeGreaterThan(maxDeskZ + 1)
-      expect(cluster.bounds.minZ).toBeGreaterThan(maxDeskChairZ + 0.5)
-      expect(cluster.bounds.maxX).toBeLessThan(STAIRS_L3.lowX - 0.2)
+  it('seats 26 finished workers across ten lounge groups including the front-left seating, spread over front, right and back', () => {
+    const layout = createLayout(3, 0, 26)
+    const floor = layout.workerFloor
+    expect(layout.workerLoungeSeats).toHaveLength(26)
+    expect(layout.workerLoungeClusters).toHaveLength(10)
+    expect(layout.workerLoungeSeats.every((seat) => !seat.hidden)).toBe(true)
+    const positions = layout.workerLoungeSeats.map((seat) => seat.position)
+    expect(new Set(positions.map((position) => position.join(','))).size).toBe(26)
+    for (const seat of layout.workerLoungeSeats) {
+      expect(seat.position[1]).toBe(FLOOR3_HEIGHT)
+      expect(floorOf(seat.position)).toBe(3)
+      expect(seat.seated).toBe(true)
+      expect(seat.pose).toBeUndefined()
+      expect(contains(floor, seat.position)).toBe(true)
+      expect(contains(WORKER_STAIRWELL, seat.position)).toBe(false)
+      const cluster = clusterForSeat(layout, seat.position)
+      expect(cluster).toBeDefined()
+      const [cx, cz] = cluster!.center
+      const dx = cx - seat.position[0]
+      const dz = cz - seat.position[2]
+      const distance = Math.hypot(dx, dz)
+      expect(distance).toBeGreaterThanOrEqual(0.8)
+      expect(distance).toBeLessThanOrEqual(1.25)
+      expect((Math.sin(seat.facing) * dx + Math.cos(seat.facing) * dz) / distance).toBeGreaterThan(0.85)
+    }
+    // Ten groups: four along the back wall, three down the right side, one at the front right and
+    // the two former nook groups at the front left, now real Selesai seating.
+    expect(clusterCount(layout, 'back')).toBe(4)
+    expect(clusterCount(layout, 'right')).toBe(3)
+    expect(clusterCount(layout, 'front')).toBe(1)
+    expect(clusterCount(layout, 'frontLeft')).toBe(2)
+    expect('workerNookClusters' in layout).toBe(false)
+    const frontLeftCenters = frontLeftClusters(layout).map(({ center }) => `${center[0].toFixed(1)},${center[1].toFixed(1)}`).sort()
+    expect(frontLeftCenters).toEqual(['-4.7,2.3', '-7.8,2.3'])
+    for (const cluster of layout.workerLoungeClusters) expect(covers(floor, cluster.bounds)).toBe(true)
+    // Every lounge group fits the plate with a margin.
+    for (const cluster of layout.workerLoungeClusters) {
+      expect(cluster.bounds.minX).toBeGreaterThanOrEqual(floor.minX + 0.19)
+      expect(cluster.bounds.maxX).toBeLessThanOrEqual(floor.maxX - 0.19)
+      expect(cluster.bounds.minZ).toBeGreaterThanOrEqual(floor.minZ + 0.19)
+      expect(cluster.bounds.maxZ).toBeLessThanOrEqual(floor.maxZ - 0.19)
       expect(overlaps(cluster.bounds, WORKER_STAIRWELL)).toBe(false)
     }
-    const sorted = [...front].sort((a, b) => a.bounds.minX - b.bounds.minX)
-    expect(sorted[0].bounds.minX).toBeCloseTo(-10.75, 2)
-    expect(sorted[2].bounds.maxX).toBeCloseTo(1.31, 2)
-    // The three groups are well separated along x.
-    expect(sorted[1].bounds.minX - sorted[0].bounds.maxX).toBeGreaterThan(1.5)
-    expect(sorted[2].bounds.minX - sorted[1].bounds.maxX).toBeGreaterThan(1.5)
+    // Front-left seating is occupied at 26 finished: every group has workers, including both
+    // front-left clusters and the back row.
+    for (const cluster of layout.workerLoungeClusters) {
+      expect(layout.workerLoungeSeats.filter((seat) => contains(cluster.bounds, seat.position)).length).toBeGreaterThanOrEqual(2)
+    }
+    expect(layout.workerLoungeSeats.filter((seat) => seat.position[0] < -3).length).toBeGreaterThanOrEqual(4)
+    expect(layout.workerLoungeSeats.some((seat) => seat.position[2] > 1.5 && seat.position[0] < -3)).toBe(true)
+    expect(layout.workerLoungeSeats.some((seat) => seat.position[2] < -2)).toBe(true)
+    // No finished worker shares a spot with a workstation or its chair.
+    const deskChairs = layout.workerDesks.map(([x, , z]): Vec3 => [x, FLOOR3_HEIGHT, z - 0.75])
+    for (const seat of layout.workerLoungeSeats) {
+      for (const point of [...layout.workerDesks, ...deskChairs]) {
+        expect(Math.hypot(seat.position[0] - point[0], seat.position[2] - point[2])).toBeGreaterThan(0.5)
+      }
+    }
   })
 
-  it('places two staggered groups of four at the back right behind the stairwell and right of the desks', () => {
-    const layout = createLayout(3, 0, 8, [1, 2, 3])
-    const back = backClusters(layout)
-    expect(back).toHaveLength(2)
-    expect(back.reduce((count, cluster) => count + cluster.seats.length, 0)).toBe(8)
-    const sorted = [...back].sort((a, b) => a.center[0] - b.center[0])
-    expect(sorted.map(({ center: [x] }) => x)).toEqual([7.2, 10.3])
-    expect(sorted.map(({ center: [, z] }) => z)).toEqual([-3.5, -0.7])
-    // Staggered in both x and z, not a straight line.
-    expect(Math.abs(sorted[0].center[0] - sorted[1].center[0])).toBeGreaterThan(2.5)
-    expect(Math.abs(sorted[0].center[1] - sorted[1].center[1])).toBeGreaterThan(2.5)
-    const maxDeskX = Math.max(...layout.workerDesks.map(([x]) => x + 0.95))
-    for (const cluster of back) {
-      expect(cluster.seats).toHaveLength(4)
-      expect(cluster.bounds.minX).toBeGreaterThan(maxDeskX + 0.5)
-      expect(cluster.bounds.maxZ).toBeLessThan(STAIRS.z - STAIRS.width / 2 - 0.2)
-      expect(overlaps(cluster.bounds, WORKER_STAIRWELL)).toBe(false)
+  it('furnishes ten fixed groups of four, keeps seats in place, and never moves the plate', () => {
+    for (const completed of [0, 1, 4, 12, 20, 26, 32, 40, 60]) {
+      expect(createLayout(3, 0, completed).workerLoungeClusters).toHaveLength(10)
     }
-    expect(sorted[0].bounds.minX).toBeCloseTo(5.75, 2)
-    expect(sorted[1].bounds.maxX).toBeCloseTo(11.86, 2)
-    expect(overlaps(sorted[0].bounds, sorted[1].bounds)).toBe(false)
-    const gap = Math.max(
-      sorted[1].bounds.minX - sorted[0].bounds.maxX,
-      sorted[0].bounds.minX - sorted[1].bounds.maxX,
-      sorted[1].bounds.minZ - sorted[0].bounds.maxZ,
-      sorted[0].bounds.minZ - sorted[1].bounds.maxZ,
-    )
-    expect(gap).toBeGreaterThan(0.3)
-  })
-
-  it('furnishes exactly five groups up to twenty completed workers, then grows left without moving anyone', () => {
-    for (const completed of [0, 1, 4, 5, 12, 19, 20]) {
-      const layout = createLayout(1, 0, completed, [1])
-      expect(layout.workerLoungeClusters).toHaveLength(5)
-      expect(frontClusters(layout)).toHaveLength(3)
-      expect(backClusters(layout)).toHaveLength(2)
-    }
-    for (const [completed, expected] of [[21, 6], [24, 6], [25, 7], [30, 8], [36, 9]] as const) {
-      expect(createLayout(1, 0, completed, [1]).workerLoungeClusters).toHaveLength(expected)
-    }
-    // Past twenty, the five base groups and every occupied seat stay exactly where they were; a
-    // new front-row group appears to the left and the plate widens to fit it.
-    const base = createLayout(1, 0, 20, [1])
-    for (const completed of [21, 22, 24, 25, 30]) {
-      const grown = createLayout(1, 0, completed, [1])
-      expect(grown.workerLoungeClusters.slice(0, 5)).toEqual(base.workerLoungeClusters)
+    const base = createLayout(3, 0, 20)
+    for (const completed of [21, 24, 26, 32, 40]) {
+      const grown = createLayout(3, 0, completed)
+      expect(grown.workerLoungeClusters).toEqual(base.workerLoungeClusters)
       for (let index = 0; index < 20; index += 1) expect(grown.workerLoungeSeats[index]).toEqual(base.workerLoungeSeats[index])
-      expect(grown.workerFloor.minX).toBeLessThan(WORKER_FLOOR.minX)
-      expect(grown.workerFloor.maxX).toBe(WORKER_FLOOR.maxX)
-      expect(grown.camera).toEqual(createLayout(1, 0, 0, [1]).camera)
+      expect(grown.workerFloor).toEqual(base.workerFloor)
+      expect(grown.camera).toEqual(base.camera)
     }
-    expect(createLayout(1, 0, 21, [1]).workerLoungeClusters[5].center[0]).toBeLessThan(-9.45)
-    expect(createLayout(1, 0, 21, [1]).workerLoungeClusters[5].center[1]).toBeGreaterThan(2.5)
-    for (const completed of [1, 2, 9, 20, 21, 24, 25, 30, 36]) {
-      const seats = createLayout(1, 0, completed, [1]).workerLoungeSeats
+    for (const completed of [1, 2, 9, 20, 26, 32, 40]) {
+      const layout = createLayout(3, 0, completed)
+      const seats = layout.workerLoungeSeats
       expect(seats).toHaveLength(completed)
+      expect(seats.every((seat) => !seat.hidden)).toBe(true)
       expect(new Set(seats.map((seat) => seat.position.join(','))).size).toBe(completed)
     }
   })
 
-  it('spreads completed workers round-robin across both lounges at low counts', () => {
-    for (const completed of [2, 3, 4, 5, 6, 10, 12, 20]) {
-      const layout = createLayout(1, 0, completed, [1])
-      const front = frontClusters(layout)
-      const frontCount = layout.workerLoungeSeats.filter((seat) => front.some((cluster) => contains(cluster.bounds, seat.position))).length
-      const backCount = completed - frontCount
-      expect(frontCount).toBeGreaterThan(0)
-      expect(backCount).toBeGreaterThan(0)
-      if (completed < 20) expect(Math.abs(frontCount - backCount)).toBeLessThanOrEqual(2)
-      else expect([frontCount, backCount]).toEqual([12, 8])
+  it('interleaves completed workers across all ten groups including the front-left and rear seating', () => {
+    for (const completed of [4, 5, 6, 10, 12, 20, 26, 40]) {
+      const layout = createLayout(3, 0, completed)
       const perGroup = layout.workerLoungeClusters.map((cluster) => layout.workerLoungeSeats.filter((seat) => contains(cluster.bounds, seat.position)).length)
       expect(Math.max(...perGroup) - Math.min(...perGroup)).toBeLessThanOrEqual(1)
+      expect(perGroup.filter((count) => count > 0).length).toBe(Math.min(completed, 10))
+      // The front-left seating, front-right and the back row are all used from the first workers.
+      expect(layout.workerLoungeSeats.some((seat) => seat.position[2] > 1 && seat.position[0] > 0)).toBe(true)
+      expect(layout.workerLoungeSeats.some((seat) => seat.position[2] > 1 && seat.position[0] < 0)).toBe(true)
+      expect(layout.workerLoungeSeats.some((seat) => seat.position[2] < -2)).toBe(true)
     }
-    // The first two completed workers alternate the two lounges.
-    const two = createLayout(1, 0, 2, [1])
-    expect(two.workerLoungeSeats[0].position[2]).toBeGreaterThan(2.5)
-    expect(two.workerLoungeSeats[1].position[2]).toBeLessThan(1)
-    // Twelve completed workers are split across both lounges, seven in front and five at the back right.
-    const twelve = createLayout(1, 0, 12, [1])
-    expect(twelve.workerLoungeSeats.filter((seat) => contains(twelve.workerLoungeRugs[0], seat.position)).length).toBe(7)
-    expect(twelve.workerLoungeSeats.filter((seat) => contains(twelve.workerLoungeRugs[1], seat.position)).length).toBe(5)
+    const two = createLayout(3, 0, 2)
+    expect(two.workerLoungeSeats[0].position[2]).toBeGreaterThan(1.5)
+    expect(two.workerLoungeSeats[1].position[2]).toBeLessThan(-2)
+    // At 26 every group is occupied, including both front-left groups.
+    const twentySix = createLayout(3, 0, 26)
+    for (const cluster of frontLeftClusters(twentySix)) {
+      expect(twentySix.workerLoungeSeats.filter((seat) => contains(cluster.bounds, seat.position)).length).toBeGreaterThanOrEqual(2)
+    }
+  })
+
+  it('pages very large crowds deterministically through the bounded seats and desks, with every worker reachable and counts correct', () => {
+    expect(WORKER_LOUNGE_SEATS_CAPACITY).toBe(40)
+    expect(WORKER_PAGE_MS).toBeGreaterThan(0)
+    for (const completed of [41, 60, 80]) {
+      const pages = Math.ceil(completed / WORKER_LOUNGE_SEATS_CAPACITY)
+      const seen = new Set<number>()
+      for (let page = 0; page < pages; page += 1) {
+        const layout = createLayout(3, 0, completed, [], [], 0, page)
+        expect(layout.workerLoungePage).toBe(page)
+        expect(layout.workerLoungePages).toBe(pages)
+        expect(layout.workerDeskPage).toBe(0)
+        expect(layout.workerDeskPages).toBe(1)
+        expect(layout.workerLoungeSeats).toHaveLength(completed)
+        const visible = layout.workerLoungeSeats.filter((seat) => !seat.hidden)
+        expect(visible.length).toBeLessThanOrEqual(WORKER_LOUNGE_SEATS_CAPACITY)
+        expect(new Set(visible.map((seat) => seat.position.join(','))).size).toBe(visible.length)
+        for (const seat of visible) expect(contains(layout.workerFloor, seat.position)).toBe(true)
+        layout.workerLoungeSeats.forEach((seat, index) => { if (!seat.hidden) seen.add(index) })
+        // placementFor agrees with the layout's hidden flags and the floor count still sees everyone.
+        const placed = Array.from({ length: completed }, (_, index) => placementFor(station({ id: `done${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }), layout))
+        expect(placed.filter((item) => item.hidden).length).toBe(completed - visible.length)
+        expect(placed.every((item) => floorOf(item.position) === 3)).toBe(true)
+        expect(placed.map((item) => item.position.join(',')).sort()).toEqual(layout.workerLoungeSeats.map((seat) => seat.position.join(',')).sort())
+      }
+      expect(seen.size).toBe(completed)
+      // Deterministic: the same page always yields the same layout.
+      expect(createLayout(3, 0, completed, [], [], 0, 1).workerLoungeSeats).toEqual(createLayout(3, 0, completed, [], [], 0, 1).workerLoungeSeats)
+      expect(createLayout(3, 0, completed, [], [], 0, 999).workerLoungePage).toBe((999) % pages)
+    }
+    // Active overflow beyond the six workstations pages the same way.
+    for (const active of [7, 12]) {
+      const pages = Math.ceil(active / WORKER_DESK_CAPACITY)
+      const seen = new Set<number>()
+      for (let page = 0; page < pages; page += 1) {
+        const layout = createLayout(3, active, 0, [1, 2, 3], [], page)
+        expect(layout.workerDeskPages).toBe(pages)
+        expect(layout.workerDeskPage).toBe(page)
+        const placed = Array.from({ length: active }, (_, index) => placementFor(station({ id: `active${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }), layout))
+        const visible = placed.filter((item) => !item.hidden)
+        expect(visible).toHaveLength(Math.min(WORKER_DESK_CAPACITY, active - page * WORKER_DESK_CAPACITY))
+        expect(new Set(visible.map((item) => item.position.join(','))).size).toBe(visible.length)
+        expect(placed.every((item) => floorOf(item.position) === 3 && item.seated)).toBe(true)
+        placed.forEach((item, index) => { if (!item.hidden) seen.add(index) })
+      }
+      expect(seen.size).toBe(active)
+    }
+  })
+
+  it('rotates active overflow and completed Selesai cohorts on independent pages so neither hides the other', () => {
+    const activeStations = (count: number) => Array.from({ length: count }, (_, index) => station({ id: `active${index}`, stationType: 'child', seat: index + 1, state: 'Working', room: 'Workspace', roomPosition: 'child-desk' }))
+    const doneStations = (count: number) => Array.from({ length: count }, (_, index) => station({ id: `done${index}`, stationType: 'child', seat: index + 1, state: 'Completed', room: 'Selesai', roomPosition: 'completed-area' }))
+    // Seven active overflow workers page over two desk pages while 26 finished workers all stay visible.
+    for (const deskPage of [0, 1]) {
+      const layout = createLayout(3, 7, 26, [1, 2, 3], [], deskPage, 0)
+      expect(layout.workerDeskPages).toBe(2)
+      expect(layout.workerLoungePages).toBe(1)
+      expect(layout.workerDeskPage).toBe(deskPage)
+      expect(layout.workerLoungePage).toBe(0)
+      const active = activeStations(7).map((item) => placementFor(item, layout))
+      const done = doneStations(26).map((item) => placementFor(item, layout))
+      expect(active.filter((item) => !item.hidden)).toHaveLength(deskPage === 0 ? 6 : 1)
+      expect(done.every((item) => !item.hidden)).toBe(true)
+      expect(done.filter((item) => floorOf(item.position) === 3)).toHaveLength(26)
+    }
+    // Once finished workers page (45 across two lounge pages), the active cohort stays on its page.
+    for (const loungePage of [0, 1]) {
+      const layout = createLayout(3, 7, 45, [1, 2, 3], [], 1, loungePage)
+      expect(layout.workerDeskPage).toBe(1)
+      expect(layout.workerLoungePages).toBe(2)
+      expect(layout.workerLoungePage).toBe(loungePage)
+      const active = activeStations(7).map((item) => placementFor(item, layout))
+      const done = doneStations(45).map((item) => placementFor(item, layout))
+      expect(active.filter((item) => !item.hidden)).toHaveLength(1)
+      expect(done.filter((item) => !item.hidden)).toHaveLength(loungePage === 0 ? 40 : 5)
+      expect(done.filter((item) => floorOf(item.position) === 3)).toHaveLength(45)
+    }
   })
 
   it('seats everyone around their own table, upright and facing it, with varied informal furniture', () => {
-    const layout = createLayout(3, 0, 20, [1, 2, 3])
+    const layout = createLayout(3, 0, 20)
     const clusters = layout.workerLoungeClusters
-    expect(clusters).toHaveLength(5)
+    expect(clusters).toHaveLength(10)
     expect(new Set(clusters.map((cluster) => cluster.table))).toEqual(new Set(['coffee', 'low']))
     expect(clusters.some((cluster) => cluster.sofa)).toBe(true)
     expect(new Set(clusters.flatMap((cluster) => cluster.seats.map((seat) => seat.kind)))).toEqual(new Set(['sofa', 'armchair', 'beanbag']))
-    // Organic variation: the front row is not one exact z line, the sofa changes sides, and the
-    // groups do not share one identical footprint.
-    const front = frontClusters(layout)
-    const back = backClusters(layout)
-    expect(new Set(front.map(({ center: [, z] }) => z)).size).toBeGreaterThan(1)
-    expect(new Set(back.map(({ center: [, z] }) => z)).size).toBe(2)
     const sofaRotations = new Set(clusters.filter((cluster) => cluster.sofa).map((cluster) => Math.round(cluster.sofa!.rotation * 100) / 100))
     expect(sofaRotations.size).toBeGreaterThanOrEqual(2)
     const footprints = new Set(clusters.map((cluster) => `${(cluster.bounds.maxX - cluster.bounds.minX).toFixed(2)}x${(cluster.bounds.maxZ - cluster.bounds.minZ).toFixed(2)}`))
@@ -721,7 +799,6 @@ describe('lantai 3 Ruang Worker', () => {
         const distance = Math.hypot(dx, dz)
         expect(distance).toBeGreaterThanOrEqual(0.8)
         expect(distance).toBeLessThanOrEqual(1.25)
-        // A character faces +z at facing 0, so its heading is [sin(facing), cos(facing)].
         const alignment = (Math.sin(seat.facing) * dx + Math.cos(seat.facing) * dz) / distance
         expect(alignment).toBeGreaterThan(0.85)
         expect(contains(cluster.bounds, seat.position)).toBe(true)
@@ -739,13 +816,11 @@ describe('lantai 3 Ruang Worker', () => {
           expect(seat.facing).toBe(cluster.sofa!.rotation)
           const dx = seat.position[0] - sofaX
           const dz = seat.position[2] - sofaZ
-          // The two cushions sit half a metre either side of the sofa's centre, square to its facing.
           expect(Math.hypot(dx, dz)).toBeCloseTo(0.5, 5)
           expect(Math.abs(Math.sin(seat.facing) * dx + Math.cos(seat.facing) * dz)).toBeLessThan(1e-6)
         }
       } else expect(cluster.sofa).toBeUndefined()
     }
-    // Every completed worker sits upright on a distinct chair seat, facing the table.
     for (const seat of layout.workerLoungeSeats) {
       expect(seat.seated).toBe(true)
       expect(seat.pose).toBeUndefined()
@@ -770,8 +845,9 @@ describe('lantai 3 Ruang Worker', () => {
     // Real footprints from props.tsx, with the floor-3 table scale applied: coffee table
     // 1.3 x 0.7, low table 1.3 x 0.8, sofa 2.44 x 0.92 (including arms/back),
     // armchair 0.9 x 0.86, beanbag radius 0.42.
-    for (const completed of [20, 21, 30]) {
-      for (const cluster of createLayout(1, 0, completed, [1]).workerLoungeClusters) {
+    for (const completed of [20, 26, 30, 40]) {
+      const layout = createLayout(3, 0, completed)
+      for (const cluster of layout.workerLoungeClusters) {
         const table: OrientedBox = {
           x: cluster.center[0],
           z: cluster.center[1],
@@ -795,97 +871,144 @@ describe('lantai 3 Ruang Worker', () => {
             expect(orientedClearance(seating[a], seating[b])).toBeGreaterThan(0.05)
           }
         }
+        // The cluster bounds contain every real prop footprint.
+        const tableBox = { minX: cluster.center[0] - table.halfX, maxX: cluster.center[0] + table.halfX, minZ: cluster.center[1] - table.halfZ, maxZ: cluster.center[1] + table.halfZ }
+        expect(covers(cluster.bounds, tableBox)).toBe(true)
+        for (const seat of seating) {
+          const c = Math.abs(Math.cos(seat.rotation))
+          const s = Math.abs(Math.sin(seat.rotation))
+          const ex = seat.halfX * c + seat.halfZ * s
+          const ez = seat.halfX * s + seat.halfZ * c
+          expect(covers(cluster.bounds, { minX: seat.x - ex, maxX: seat.x + ex, minZ: seat.z - ez, maxZ: seat.z + ez })).toBe(true)
+        }
       }
     }
   })
 
-  it('fits two rugs under the two lounges and adapts the signs to each area', () => {
-    const layout = createLayout(1, 0, 20, [1])
+  it('fits local rugs under the lounges and mounts WORKER and SELESAI signs on the back wall with a clear gap behind SELESAI', () => {
+    const layout = createLayout(3, 0, 26)
     const { workerLoungeRugs: rugs, workerLoungeClusters: clusters, workerFloor: floor } = layout
-    expect(rugs).toHaveLength(2)
-    const front = frontClusters(layout)
-    const back = backClusters(layout)
-    for (const cluster of front) expect(covers(rugs[0], cluster.bounds)).toBe(true)
-    for (const cluster of back) expect(covers(rugs[1], cluster.bounds)).toBe(true)
+    expect(rugs).toHaveLength(4)
+    for (const cluster of clusters) expect(covers(rugs[rugIndexFor(cluster)], cluster.bounds)).toBe(true)
     for (const rug of rugs) {
       expect(overlaps(rug, WORKER_STAIRWELL)).toBe(false)
-      expect(rug.minX).toBeGreaterThanOrEqual(floor.minX + 0.3)
-      expect(rug.maxX).toBeLessThanOrEqual(floor.maxX - 0.3)
-      expect(rug.minZ).toBeGreaterThanOrEqual(floor.minZ + 0.3)
-      expect(rug.maxZ).toBeLessThanOrEqual(floor.maxZ - 0.3)
+      expect(rug.minX).toBeGreaterThanOrEqual(floor.minX + 0.19)
+      expect(rug.maxX).toBeLessThanOrEqual(floor.maxX - 0.19)
+      expect(rug.minZ).toBeGreaterThanOrEqual(floor.minZ + 0.19)
+      expect(rug.maxZ).toBeLessThanOrEqual(floor.maxZ - 0.19)
     }
-    // Small fitted rugs, not one blanket over the wood floor.
+    for (let a = 0; a < rugs.length; a += 1) {
+      for (let b = a + 1; b < rugs.length; b += 1) expect(overlaps(rugs[a], rugs[b])).toBe(false)
+    }
+    // Local rugs, not one blanket over the wood floor.
     const floorArea = (floor.maxX - floor.minX) * (floor.maxZ - floor.minZ)
     const rugArea = rugs.reduce((sum, rug) => sum + (rug.maxX - rug.minX) * (rug.maxZ - rug.minZ), 0)
-    expect(rugArea).toBeLessThan(floorArea * 0.3)
-    // Rugs are fitted to their lounges: front x -11.00..1.56, back 5.50..12.11 at 20 workers.
-    expect(rugs[0].minX).toBeCloseTo(-11, 2)
-    expect(rugs[0].maxX).toBeCloseTo(1.56, 2)
-    expect(rugs[1].minX).toBeCloseTo(5.5, 2)
-    expect(rugs[1].maxX).toBeCloseTo(12.11, 2)
-    // Signs: floor name on the back wall, and one SELESAI sign over each lounge.
+    expect(rugArea).toBeLessThan(floorArea * 0.55)
+    expect(rugArea).toBeGreaterThan(floorArea * 0.25)
+    // Signs: the floor name and SELESAI hang flat and vertical on the back wall, above their zones.
     expect(`${WORKER_SIGNS.subtitle} ${WORKER_SIGNS.title}`).toBe('RUANG WORKER')
     expect(WORKER_SIGNS.lounge).toBe('SELESAI')
-    expect(WORKER_SIGNS.titleX).toBe((WORKER_FLOOR.minX + WORKER_FLOOR.maxX) / 2)
-    expect(WORKER_SIGNS.loungeXs).toHaveLength(2)
-    const meanX = (list: typeof clusters) => list.reduce((sum, { center: [x] }) => sum + x, 0) / list.length
-    expect(WORKER_SIGNS.loungeXs[0]).toBeCloseTo(meanX(front), 5)
-    expect(WORKER_SIGNS.loungeXs[1]).toBeCloseTo(meanX(back), 5)
-    expect(clusters.length).toBe(5)
+    expect(layout.workerSigns.map((sign) => sign.text)).toEqual(['WORKER', 'SELESAI'])
+    const [title, lounge] = layout.workerSigns
+    for (const sign of layout.workerSigns) {
+      expect(sign.wall).toBe('back')
+      expect(sign.rotation).toBe(0)
+      expect(sign.z).toBeCloseTo(floor.minZ + 0.14, 5)
+      expect(sign.z).toBeGreaterThan(floor.minZ + 0.125)
+      expect(sign.y + sign.height / 2).toBeLessThanOrEqual(2.6)
+      expect(sign.y - sign.height / 2).toBeGreaterThan(1.3)
+      expect(sign.x - sign.width / 2).toBeGreaterThan(floor.minX + 0.125)
+      expect(sign.x + sign.width / 2).toBeLessThan(floor.maxX - 0.125)
+    }
+    const deskCenter = (Math.min(...layout.workerDesks.map(([x]) => x)) + Math.max(...layout.workerDesks.map(([x]) => x))) / 2
+    expect(title.x).toBeCloseTo(deskCenter, 5)
+    // SELESAI sits in the widest gap between the back-row groups, with no finished worker seated
+    // directly behind it.
+    const back = [...backClusters(layout)].sort((a, b) => a.center[0] - b.center[0])
+    const gaps = back.slice(1).map((cluster, index) => ({ left: back[index].bounds.maxX, right: cluster.bounds.minX }))
+    const widest = gaps.reduce((best, gap) => gap.right - gap.left > best.right - best.left ? gap : best)
+    expect(lounge.x).toBeCloseTo((widest.left + widest.right) / 2, 5)
+    expect(lounge.x - lounge.width / 2).toBeLessThan(widest.right)
+    expect(lounge.x + lounge.width / 2).toBeGreaterThan(widest.left)
+    for (const seat of layout.workerLoungeSeats) {
+      if (seat.position[2] < -2) {
+        expect(seat.position[0] < lounge.x - lounge.width / 2 || seat.position[0] > lounge.x + lounge.width / 2).toBe(true)
+      }
+    }
+    expect(title.x + title.width / 2).toBeLessThan(lounge.x - lounge.width / 2)
+    // Signs move with the building, staying inside it for a wider crew.
+    for (const profiles of [1, 6, 12]) {
+      const wide = createLayout(profiles, 0, 26)
+      for (const sign of wide.workerSigns) {
+        expect(sign.z).toBeCloseTo(wide.workerFloor.minZ + 0.14, 5)
+        expect(sign.x - sign.width / 2).toBeGreaterThan(wide.workerFloor.minX + 0.125)
+        expect(sign.x + sign.width / 2).toBeLessThan(wide.workerFloor.maxX - 0.125)
+      }
+    }
   })
 
-  it('keeps desks, groups, rugs, stairs and the clear lanes from the stairwell free of collisions', () => {
-    const crossAisle: Box = { minX: -100, maxX: 100, minZ: 0.9, maxZ: 1.9 }
-    const eastLane: Box = { minX: 4.8, maxX: 5.55, minZ: 1, maxZ: 5.5 }
-    const frontAisle: Box = { minX: -100, maxX: 100, minZ: 5.55, maxZ: 6.05 }
-    for (const active of [0, 1, 5, 9, 10, 24, 30]) {
-      for (const completed of [0, 1, 5, 12, 20, 21, 24, 30]) {
-        const layout = createLayout(1, active, completed, [1])
-        const { workerFloor, workerDesks, workerWorkSpots, workerLoungeClusters, workerLoungeSeats, workerLoungeRugs, pan } = layout
-        const boxes: Box[] = [
+  it('keeps desks, groups, rugs, stairs, lamps and the clear lanes collision-free for 1..60 workers', () => {
+    for (const active of [0, 1, 6, 7, 12, 30]) {
+      for (const completed of [0, 1, 5, 12, 20, 26, 28, 32, 33, 40, 60]) {
+        const layout = createLayout(3, active, completed, [1, 2, 3])
+        const { workerFloor: floor, workerDesks, workerWorkSpots, workerLoungeClusters, workerLoungeSeats, workerLoungeRugs, pan } = layout
+        const crossAisle: Box = { minX: floor.minX + 0.2, maxX: 0.65, minZ: WORKER_DESK_AISLE_Z - 0.7, maxZ: WORKER_DESK_AISLE_Z + 0.95 }
+        const spine: Box = { minX: WORKER_SPINE_X - 0.3, maxX: WORKER_SPINE_X + 0.3, minZ: -1, maxZ: 2.6 }
+        const frontLane: Box = { minX: WORKER_SPINE_X, maxX: WORKER_LANDING_X + 1.2, minZ: WORKER_FRONT_LANE_Z - 0.6, maxZ: WORKER_FRONT_LANE_Z + 0.6 }
+        const landingLane: Box = { minX: WORKER_LANDING_X - 0.3, maxX: WORKER_LANDING_X + 1.2, minZ: WORKER_FRONT_LANE_Z - 0.6, maxZ: floor.maxZ - 0.2 }
+        const furniture: Box[] = [
           ...workerDesks.map((desk) => deskBox(desk)),
           ...workerWorkSpots.map((spot) => seatBox(spot)),
           ...workerLoungeClusters.map((cluster) => cluster.bounds),
-          ...workerLoungeRugs,
+          deskBox(layout.workerLamp),
+          seatBox(layout.workerPlant, 0.05),
         ]
-        for (const box of boxes) {
-          expect(box.minX).toBeGreaterThanOrEqual(workerFloor.minX + 0.19)
-          expect(box.maxX).toBeLessThanOrEqual(workerFloor.maxX - 0.19)
-          expect(box.minZ).toBeGreaterThanOrEqual(workerFloor.minZ + 0.19)
-          expect(box.maxZ).toBeLessThanOrEqual(workerFloor.maxZ - 0.19)
+        for (const box of furniture) {
+          expect(box.minX).toBeGreaterThanOrEqual(floor.minX + 0.19)
+          expect(box.maxX).toBeLessThanOrEqual(floor.maxX - 0.19)
+          expect(box.minZ).toBeGreaterThanOrEqual(floor.minZ + 0.19)
+          expect(box.maxZ).toBeLessThanOrEqual(floor.maxZ - 0.19)
           expect(overlaps(box, WORKER_STAIRWELL)).toBe(false)
         }
+        for (const rug of workerLoungeRugs) expect(overlaps(rug, WORKER_STAIRWELL)).toBe(false)
         // Every desk and chair is pannable.
-        for (const point of [...workerDesks, ...workerWorkSpots]) {
+        for (const point of [...workerDesks, ...workerWorkSpots, layout.workerLamp, layout.workerPlant]) {
           expect(point[1]).toBe(FLOOR3_HEIGHT)
           expect(floorOf(point)).toBe(3)
           expect(point[0]).toBeGreaterThanOrEqual(pan.minX)
           expect(point[0]).toBeLessThanOrEqual(pan.maxX)
           expect(point[2]).toBeGreaterThanOrEqual(pan.minZ)
           expect(point[2]).toBeLessThanOrEqual(pan.maxZ)
-          expect(point[0]).toBeGreaterThanOrEqual(workerFloor.minX)
-          expect(point[0]).toBeLessThanOrEqual(workerFloor.maxX)
-          expect(point[2]).toBeGreaterThanOrEqual(workerFloor.minZ)
-          expect(point[2]).toBeLessThanOrEqual(workerFloor.maxZ)
+          expect(contains(floor, point)).toBe(true)
         }
+        // Workstations sit on a fixed 3 x 2 grid; overflow chairs belong to their own slot.
+        expect(workerDesks).toHaveLength(6)
         for (const [sx, , sz] of workerWorkSpots) {
           expect(workerDesks.some(([cx, , cz]) => Math.abs(cx - sx) < 1e-9 && Math.abs(cz - (sz + 0.75)) < 1e-9)).toBe(true)
         }
-        // No desk overlaps another desk, a foreign chair, or a lounge group.
         for (let a = 0; a < workerDesks.length; a += 1) {
           for (let b = a + 1; b < workerDesks.length; b += 1) expect(overlaps(deskBox(workerDesks[a]), deskBox(workerDesks[b]))).toBe(false)
         }
         for (const desk of workerDesks) {
-          for (const spot of workerWorkSpots) {
-            const own = Math.abs(desk[0] - spot[0]) < 1e-9 && Math.abs(desk[2] - (spot[2] + 0.75)) < 1e-9
-            if (!own) expect(overlaps(deskBox(desk), seatBox(spot))).toBe(false)
-          }
           for (const cluster of workerLoungeClusters) expect(overlaps(deskBox(desk, 0.3), cluster.bounds)).toBe(false)
           expect(overlaps(deskBox(desk), WORKER_STAIRWELL)).toBe(false)
         }
         for (const spot of workerWorkSpots) {
           for (const cluster of workerLoungeClusters) expect(overlaps(seatBox(spot, 0.3), cluster.bounds)).toBe(false)
           expect(overlaps(seatBox(spot), WORKER_STAIRWELL)).toBe(false)
+        }
+        for (const box of workerLoungeClusters.map((cluster) => cluster.bounds)) {
+          for (const lane of [crossAisle, spine, frontLane, landingLane]) expect(overlaps(box, lane)).toBe(false)
+        }
+        for (const desk of workerDesks) {
+          for (const lane of [crossAisle, spine, frontLane, landingLane]) expect(overlaps(deskBox(desk), lane)).toBe(false)
+        }
+        for (const spot of workerWorkSpots) {
+          for (const lane of [crossAisle, spine, frontLane, landingLane]) expect(overlaps(seatBox(spot), lane)).toBe(false)
+        }
+        for (const point of [layout.workerLamp, layout.workerPlant]) {
+          for (const cluster of workerLoungeClusters) expect(overlaps(seatBox(point, 0.05), cluster.bounds)).toBe(false)
+          for (const desk of workerDesks) expect(overlaps(seatBox(point, 0.05), deskBox(desk))).toBe(false)
         }
         for (let a = 0; a < workerLoungeClusters.length; a += 1) {
           for (let b = a + 1; b < workerLoungeClusters.length; b += 1) {
@@ -896,60 +1019,13 @@ describe('lantai 3 Ruang Worker', () => {
             expect(gap).toBeGreaterThan(0.3)
           }
         }
-        // Two clear lanes from the stair landing: the cross aisle to both lounges, the east lane
-        // up from the landing, and the front aisle along the front lounge. No desk, chair or
-        // lounge group sits in them (rugs lie flat).
-        for (const cluster of workerLoungeClusters) {
-          expect(overlaps(cluster.bounds, crossAisle)).toBe(false)
-          expect(overlaps(cluster.bounds, eastLane)).toBe(false)
-          expect(overlaps(cluster.bounds, frontAisle)).toBe(false)
-        }
-        for (const desk of workerDesks) {
-          expect(overlaps(deskBox(desk), crossAisle)).toBe(false)
-          expect(overlaps(deskBox(desk), eastLane)).toBe(false)
-          expect(overlaps(deskBox(desk), frontAisle)).toBe(false)
-        }
-        for (const spot of workerWorkSpots) {
-          expect(overlaps(seatBox(spot), crossAisle)).toBe(false)
-          expect(overlaps(seatBox(spot), eastLane)).toBe(false)
-          expect(overlaps(seatBox(spot), frontAisle)).toBe(false)
-        }
-        // Completed seats are inside the plate and off the stairwell, never in its hole.
-        for (const seat of workerLoungeSeats) {
+        for (const seat of workerLoungeSeats.filter((item) => !item.hidden)) {
           expect(floorOf(seat.position)).toBe(3)
-          expect(contains(workerFloor, seat.position)).toBe(true)
+          expect(contains(floor, seat.position)).toBe(true)
           expect(contains(WORKER_STAIRWELL, seat.position)).toBe(false)
+          expect(contains(clusterForSeat(layout, seat.position)!.bounds, seat.position)).toBe(true)
         }
       }
-    }
-  })
-
-  it('keeps the stock plate for nine overflow desks and twenty lounge seats, growing only in the right direction', () => {
-    const base = createLayout(1, 0, 0, [1])
-    for (const active of [1, 6, 9]) {
-      for (const completed of [1, 6, 12, 16, 20]) {
-        const layout = createLayout(1, active, completed, [1])
-        expect(layout.workerFloor).toEqual(WORKER_FLOOR)
-        expect(layout.camera).toEqual(base.camera)
-        expect(controlsKey(layout)).toBe(controlsKey(base))
-      }
-    }
-    // More than nine overflow desks adds rows behind: the plate grows back, not left or right.
-    const moreWorkers = createLayout(1, 10, 0, [1])
-    expect(moreWorkers.workerFloor.minZ).toBeLessThan(WORKER_FLOOR.minZ)
-    expect(moreWorkers.workerFloor.minX).toBe(WORKER_FLOOR.minX)
-    expect(moreWorkers.workerFloor.maxX).toBe(WORKER_FLOOR.maxX)
-    // More than twenty completed workers adds a front group to the left: the plate grows left.
-    const moreLounge = createLayout(1, 0, 21, [1])
-    expect(moreLounge.workerFloor.minX).toBeLessThan(WORKER_FLOOR.minX)
-    expect(moreLounge.workerFloor.maxX).toBe(WORKER_FLOOR.maxX)
-    expect(moreLounge.workerFloor.minZ).toBe(WORKER_FLOOR.minZ)
-    for (const grown of [createLayout(1, 30, 30, [1])]) {
-      expect(grown.camera).toEqual(base.camera)
-      expect(controlsKey(grown)).toBe(controlsKey(base))
-      expect(grown.pan.minX).toBeLessThanOrEqual(grown.workerFloor.minX)
-      expect(grown.pan.maxX).toBeGreaterThanOrEqual(grown.workerFloor.maxX)
-      expect(grown.pan.minZ).toBeLessThanOrEqual(grown.workerFloor.minZ)
     }
   })
 

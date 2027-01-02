@@ -208,7 +208,7 @@ export function Office({ dashboard, dashboardPending = false, onNavigate }: { da
     </div>
     <div className="office-canvas">
       {show3d ? <SceneBoundary fallback={<section className="empty-state"><h2>3D view unavailable</h2><p>The 3D office could not start on this device. Switch back to 2D.</p></section>}><Suspense fallback={<LoadingState message="Loading the 3D office..."/>}><Office3D stations={office?.stations ?? []} onSelect={select3d}/></Suspense></SceneBoundary> : <>{view === '3d' && !webgl && <p className="muted office-note">3D needs WebGL, which this browser does not provide. Showing 2D.</p>}<div className="room-tabs" role="tablist" aria-label="Office rooms">{ROOMS.map((item) => <button role="tab" aria-selected={room === item} className={room === item ? 'active' : ''} onClick={() => setChosenRoom(item)} key={item}>{item} <span className="room-count">{counts[item]}</span></button>)}</div>
-        <div className="room-scroll"><section className={`pixel-room flow ${room.toLowerCase()}${room === 'Selesai' ? ' completed-room' : ''}`} aria-label={`${room} room`}><div className="room-label"><span>{room}</span><small>{room === 'Workspace' ? `${deskCount} HOT DESK${deskCount === 1 ? '' : 'S'} + MEETING ROOM` : room === 'Selesai' ? 'CHILD AGENTS · LAST 24 HOURS' : 'QUIET BREAK AREA'}</small></div>
+        <div className="room-scroll"><section className={`pixel-room flow ${room.toLowerCase()}${room === 'Selesai' ? ' completed-room' : ''}`} aria-label={`${room} room`}><div className="room-label"><span>{room}</span><small>{room === 'Workspace' ? `${deskCount} HOT DESK${deskCount === 1 ? '' : 'S'} + MEETING ROOM` : room === 'Selesai' ? 'CHILD AGENTS · LAST 6 HOURS' : 'QUIET BREAK AREA'}</small></div>
           {room === 'Workspace' ? <>
             <div className="flow-desks">{Array.from({ length: deskCount }, (_, index) => {
               const atDesk = profiles.find((station) => station.seat === index + 1 && station.roomPosition !== 'meeting-area')
@@ -216,13 +216,13 @@ export function Office({ dashboard, dashboardPending = false, onNavigate }: { da
             })}</div>
             <div className="flow-meeting"><div className="meeting-table" aria-hidden="true"><span>MEETING</span></div><div className="flow-crew">{profiles.filter((station) => station.roomPosition === 'meeting-area').map(stationButton2d)}</div></div>
             {workspaceChildren.length > 0 && <div className="flow-children"><div className="flow-children-label">ACTIVE CHILDREN</div><div className="flow-crew child-workers" aria-label="Active child agents">{workspaceChildren.map(stationButton2d)}</div></div>}
-          </> : room === 'Selesai' ? <div className="flow-crew completed-workers" aria-label="Child agents completed in the last 24 hours">{stations.map(stationButton2d)}</div> : <>
+          </> : room === 'Selesai' ? <div className="flow-crew completed-workers" aria-label="Child agents completed in the last 6 hours">{stations.map(stationButton2d)}</div> : <>
             <div className="flow-lounge-props" aria-hidden="true"><div className="pixel-tv"/><div className="lounge-chair"/><div className="lounge-sofa"/><div className="coffee-table"/><div className="lounge-chair"/><div className="pixel-plant"/></div>
             <div className="flow-crew">{stations.map(stationButton2d)}</div>
           </>}
           {room === 'Lounge' && stations.length === 0 && <p className="room-empty">No declared idle presence</p>}
           {room === 'Workspace' && stations.length === 0 && office && <p className="room-empty">Desks are empty · crew is in the Lounge</p>}
-          {room === 'Selesai' && stations.length === 0 && <p className="room-empty">No child agents completed in the last 24 hours</p>}
+          {room === 'Selesai' && stations.length === 0 && <p className="room-empty">No child agents completed in the last 6 hours</p>}
         </section></div></>}
       {snapshot.status === 'failed' && <section className="empty-state office-failed"><h2>Not Available</h2><p>The office source could not be reached.</p></section>}
     </div>

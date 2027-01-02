@@ -3,7 +3,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { agentLook } from '../agents.ts'
-import { clampTarget, controlsKey, createLayout, assignChildDesks, floorElevation, floorOf, GAME_ROOM, idlePlan, occupiedProfileDesks, placementFor, stationBadge, walkPath3, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
+import { clampTarget, controlsKey, createLayout, assignChildDesks, floorElevation, floorOf, GAME_ROOM, idlePlan, occupiedProfileDesks, placementFor, stationBadge, walkPath3, workerDeskPageCount, workerLoungePageCount, WORKER_PAGE_MS, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
 import { Environment } from '../scene3d/environment.tsx'
 import { RBox, WorkDesk } from '../scene3d/props.tsx'
 import type { OfficeStation } from '../types.ts'
@@ -47,6 +47,9 @@ function Character({ station, placement, layout, floor, onSelect, anchor }: { st
   useFrame((state, delta) => {
     const group = root.current
     if (!group) return
+    // Very large crowds page through the bounded lantai-3 seats: workers off the current page
+    // stay in the layout (and the floor count) but are not drawn.
+    if (placement.hidden) { group.visible = false; return }
     const time = state.clock.elapsedTime
     const next = path.current[0]
     let walking = false
@@ -333,14 +336,23 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
   const completedChildren = stations.filter((station) => station.stationType === 'child' && station.room === 'Selesai')
   const occupiedDeskSeats = useMemo(() => occupiedProfileDesks(stations), [stations])
   const childDeskSeats = useChildDeskSeats(profileStations.length, childWorkstations.length, occupiedDeskSeats)
-  const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats), [profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats])
-  // A working child lights the profile desk it hot-desks, and on lantai 3 the overflow desk it uses.
+  // Only very large crowds (beyond the bounded lantai-3 seats or workstations) page over time.
+  // Active overflow and completed Selesai workers rotate on their own page counts, so one cohort
+  // paging never hides the other.
+  const overflowCount = childDeskSeats.filter((seat) => seat === 0).length
+  const deskPages = workerDeskPageCount(overflowCount)
+  const loungePages = workerLoungePageCount(completedChildren.length)
+  const deskPage = deskPages > 1 ? Math.floor(now / WORKER_PAGE_MS) % deskPages : 0
+  const loungePage = loungePages > 1 ? Math.floor(now / WORKER_PAGE_MS) % loungePages : 0
+  const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats, deskPage, loungePage), [profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats, deskPage, loungePage])
+  // A working child lights the profile desk it hot-desks, and on lantai 3 the overflow desk it uses
+  // only while that worker is on the current desk page.
   const childDeskKeys = new Set(layout.childDesks.filter(([, y]) => y === 0).map(([x, , z]) => `${x},${z}`))
   const activeWorkerDesks = new Set<number>()
   for (const station of childWorkstations) {
-    const spot = layout.childWorkSpots[Math.max(station.seat, 1) - 1]
-    if (!spot || floorOf(spot) !== 3) continue
-    const index = layout.workerWorkSpots.findIndex(([x, , z]) => x === spot[0] && z === spot[2])
+    const placed = placementFor(station, layout)
+    if (placed.hidden || floorOf(placed.position) !== 3) continue
+    const index = layout.workerWorkSpots.findIndex(([x, , z]) => x === placed.position[0] && z === placed.position[2])
     if (index >= 0) activeWorkerDesks.add(index)
   }
   // Idle agents wander between the lounge, the game room, the pantry, the street food and

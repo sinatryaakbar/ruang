@@ -3,7 +3,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { hermesRoot } from './folders.js'
 
-const RETENTION_MS = 24 * 60 * 60 * 1000
+const RUNNING_RETENTION_MS = 24 * 60 * 60 * 1000
+const TERMINAL_RETENTION_MS = 6 * 60 * 60 * 1000
 const MAX_MANIFEST_BYTES = 1_000_000
 const LOG_TAIL_READ_BYTES = 64 * 1024
 const MAX_DELEGATIONS = 256
@@ -143,13 +144,13 @@ async function readManifest(path: string, now: number, scanRoot: string): Promis
         // Stale running manifests older than 24h without recent log writes are excluded as likely crashed/abandoned.
         const activeMtime = await logMtime(task.log, directory)
         const activityTime = activeMtime ?? (Number.isFinite(startTime) ? startTime : info.mtimeMs)
-        if (Number.isFinite(activityTime) && now - activityTime > RETENTION_MS) continue
+        if (Number.isFinite(activityTime) && now - activityTime > RUNNING_RETENTION_MS) continue
         output.push({ id: `child:${delegationId}:${task.index}`, delegationId, index: task.index, goal: task.goal, status: 'running', startedAt, ...(parentProfile ? { parentProfile } : {}), provenance: 'Hermes live delegation manifest' })
         continue
       }
       if (!task.log || !isAbsolute(task.log)) continue
       const terminal = await terminalRecord(task.log, directory, startedAt, now)
-      if (!terminal || now - Date.parse(terminal.completedAt) > RETENTION_MS || Date.parse(terminal.completedAt) > now + 60_000) continue
+      if (!terminal || now - Date.parse(terminal.completedAt) > TERMINAL_RETENTION_MS || Date.parse(terminal.completedAt) > now + 60_000) continue
       output.push({ id: `child:${delegationId}:${task.index}`, delegationId, index: task.index, goal: task.goal, status: terminal.status, startedAt, completedAt: terminal.completedAt, ...(parentProfile ? { parentProfile } : {}), provenance: 'Hermes per-child terminal log record' })
     }
     return output
