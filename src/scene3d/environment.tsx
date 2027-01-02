@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { ARCADES, BALCONY, BALCONY_DOOR, BALCONY_TABLE, BATHROOM, BEANBAGS, CARROM, COFFEE_TABLE, ENTRANCE_X, FLAG, FLOOR_HEIGHT, FLOOR3_HEIGHT, type Floor as FloorNumber, GAME_DOOR, GAME_ROOM, GAME_TV, HAMMOCK, LESEHAN_TABLE, LOUNGE_PARTITION_END_Z, MEETING_DOOR_X, PARTITION_X, PING_PONG, SOFA, STAIRS, STAIRS_L3, STALL_ROTATION, trees, WORKER_LOUNGE_TABLE_SCALE, type OfficeLayout, TV, type Vec3 } from '../office3d-layout.ts'
 import { AcOutdoorUnit, AirConditioner, ArcadeCabinet, Armchair, BathroomFittings, Beanbag, Bed, Bookshelf, CarromTable, ClothesLine, CoffeeTable, Cyl, FlagPole, FloorCushion, Fridge, GalonDispenser, Gerobak, Hammock, KopiSepeda, LongTable, LowTable, Nightstand, OfficeChair, OfficeLight, PantryCounter, PingPongTable, Plant, Railing, RattanChair, RBox, SideTable, Sofa, Staircase, StreetLamp, StringLights, Television, Tree, Vendor, WallClock, Wardrobe, WaterTank, Whiteboard } from './props.tsx'
+import { FootballTV } from './FootballTV.tsx'
 import { asphalt, carpet, grass, pavingStones, signTexture, tileFloor, woodFloor } from './textures.ts'
 
 // The building (floors, walls, windows, furniture) and its surroundings (yard, sidewalk,
@@ -339,17 +340,78 @@ function LoungeLamp({ position, night }: { position: Vec3; night: boolean }) {
   </group>
 }
 
+/** Low garden planter for lantai 3's blue gap left of the stairs: a shallow trough of small plants. */
+function GardenPlanter({ garden }: { garden: OfficeLayout['workerGarden'] }) {
+  const cx = (garden.minX + garden.maxX) / 2
+  const cz = (garden.minZ + garden.maxZ) / 2
+  const width = garden.maxX - garden.minX
+  const depth = garden.maxZ - garden.minZ
+  const leaves = ['#4f8a4a', '#5e9a52', '#3f7a3c', '#6aa35b', '#4a8346']
+  return <group>
+    <RBox position={[cx, 0.12, cz]} size={[width, 0.24, depth]} radius={0.05} color="#b9a98f" roughness={0.85}/>
+    <RBox position={[cx, 0.245, cz]} size={[width - 0.16, 0.03, depth - 0.14]} radius={0.02} color="#57402e" roughness={0.95}/>
+    {Array.from({ length: 9 }, (_, index) => {
+      const x = garden.minX + 0.26 + index * ((width - 0.52) / 8)
+      const z = cz + Math.sin(index * 2.1) * 0.07
+      const radius = 0.095 + (index % 3) * 0.025
+      return <group key={index} position={[x, 0.26, z]}>
+        <Cyl position={[0, 0.08, 0]} radius={0.02} height={0.16} color="#3f7a3c"/>
+        <mesh position={[0, 0.23 + (index % 2) * 0.03, 0]} castShadow>
+          <icosahedronGeometry args={[radius, 0]}/>
+          <meshStandardMaterial color={leaves[index % leaves.length]} roughness={0.9} flatShading/>
+        </mesh>
+        {index % 2 === 0 && <mesh position={[0.07, 0.16, 0.04]} castShadow>
+          <icosahedronGeometry args={[radius * 0.62, 0]}/>
+          <meshStandardMaterial color={leaves[(index + 2) % leaves.length]} roughness={0.9} flatShading/>
+        </mesh>}
+      </group>
+    })}
+  </group>
+}
+
+/** Lantai-3 Nobar corner: wall TV with the pixel match, snack console, accent glow and greenery. */
+function NobarCorner({ nobar, night }: { nobar: OfficeLayout['workerNobar']; night: boolean }) {
+  const H = FLOOR3_HEIGHT
+  const [tx, ty, tz] = nobar.tv
+  const [sx, , sz] = nobar.snackTable
+  const [px, , pz] = nobar.plant
+  const cupColors = ['#d64545', '#f4f1ea', '#3d7fd6', '#e9c46a']
+  return <group>
+    <FootballTV position={[tx, ty - H, tz]} rotation={nobar.rotation}/>
+    {/* Neon strip under the screen and a soft pink/cyan spill onto the seating. */}
+    <RBox position={[tx - 0.055, 0.94, tz]} size={[0.045, 0.055, 2.1]} radius={0.015} color="#ff5fa8" emissive="#ff3f9a" emissiveIntensity={night ? 2.4 : 0.9} shadow={false}/>
+    <pointLight position={[tx - 0.9, 1.5, tz]} color="#ff6fb5" intensity={night ? 5 : 1.4} distance={6} decay={2}/>
+    <pointLight position={[tx - 0.75, 1.2, tz - 0.85]} color="#5ad8ff" intensity={night ? 2.4 : 0.7} distance={4.5} decay={2}/>
+    {/* Snack and drink console under the TV. */}
+    <RBox position={[sx, 0.42, sz]} size={[0.38, 0.84, 1.3]} radius={0.03} color="#4a3b2c" roughness={0.5}/>
+    <RBox position={[sx, 0.865, sz]} size={[0.44, 0.05, 1.36]} radius={0.02} color="#d9c3a0" roughness={0.55}/>
+    {/* Popcorn machine: red carton with white stripes, glass hopper and buttered corn. */}
+    <RBox position={[sx, 0.985, sz - 0.38]} size={[0.29, 0.19, 0.32]} radius={0.02} color="#c62828"/>
+    {[-0.09, 0.09].map((dz) => <RBox key={dz} position={[sx - 0.152, 0.99, sz - 0.38 + dz]} size={[0.012, 0.17, 0.07]} radius={0.004} color="#f4f1ea" shadow={false}/>)}
+    <RBox position={[sx, 1.27, sz - 0.38]} size={[0.27, 0.32, 0.28]} radius={0.02} color="#f3e4cb" opacity={0.32} roughness={0.05} shadow={false}/>
+    <RBox position={[sx, 1.15, sz - 0.38]} size={[0.22, 0.1, 0.23]} radius={0.03} color="#f4d35e" roughness={0.8}/>
+    <RBox position={[sx, 1.45, sz - 0.38]} size={[0.3, 0.035, 0.31]} radius={0.01} color="#c62828"/>
+    {/* Cups, bottles and a bowl of kerupuk. */}
+    {cupColors.map((color, index) => <Cyl key={color} position={[sx + (index % 2 ? 0.06 : -0.05), 0.96, sz + 0.02 + index * 0.13]} radius={0.042} height={0.15} color={color}/>)}
+    <Cyl position={[sx - 0.04, 1.06, sz + 0.58]} radius={0.04} height={0.32} color="#3a6b4a" roughness={0.4}/>
+    <Cyl position={[sx + 0.07, 1.04, sz + 0.56]} radius={0.038} height={0.28} color="#8a3b2a" roughness={0.4}/>
+    <Cyl position={[sx, 0.93, sz + 0.36]} radius={0.1} height={0.08} color="#f4f1ea" roughness={0.5}/>
+    {[[-0.04, 0.34], [0.03, 0.39], [0, 0.32]].map(([dx, dz], index) => <mesh key={index} position={[sx + dx, 0.99, sz + dz]}><icosahedronGeometry args={[0.045, 0]}/><meshStandardMaterial color="#e3b04b" roughness={0.85} flatShading/></mesh>)}
+    <Plant position={[px, 0, pz]} size={0.65}/>
+    <Plant position={[sx - 0.02, 0.89, sz + 0.62]} size={0.28}/>
+  </group>
+}
+
 /**
  * Lantai 3 'Ruang Worker': a warm wood plate exactly the building's footprint, with the stairwell
  * open where the second flight arrives. The back-left holds the six workstations; ten Selesai
  * lounge groups run along the back wall, down the right side, into the front-right corner and the
- * front-left seating area. Local rugs sit under each zone, and the WORKER and SELESAI boards hang
- * on the back wall, above their zones and facing the camera.
+ * front-left seating area. The WORKER and SELESAI boards hang on the back wall, above their zones
+ * and facing the camera.
  */
 function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }) {
   const { minX, maxX, minZ, maxZ } = layout.workerFloor
   const wood = useMemo(() => woodFloor([4, 4]), [])
-  const rugMaps = useMemo(() => ['#8a5a44', '#7d5a46', '#7a5a48', '#6f5244'].map((color) => carpet(color, [2, 2])), [])
   const H = FLOOR3_HEIGHT
   const hole = { minX: STAIRS.highX, maxX: STAIRS.lowX, minZ: STAIRS.z - STAIRS.width / 2 - 0.05, maxZ: STAIRS.z + STAIRS.width / 2 + 0.05 }
   // The slab, leaving the stairwell open: [minX, maxX, minZ, maxZ] pieces.
@@ -361,18 +423,11 @@ function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }
   const armchairColors = ['#c96a45', '#d99a4e', '#a8634a', '#8a9a5b']
   const beanbagColors = ['#e07a5f', '#2a9d8f', '#e9c46a', '#8d6cab']
   const cushionColors = ['#f2c58a', '#e9c46a', '#d9784a']
-  // One suspended LED bar per pair of desk columns over the two desk rows.
-  const deskColumns = [...new Set(layout.workerDesks.map(([x]) => x))].sort((a, b) => a - b)
-  const deskRowsZ = layout.workerFloor.minZ + 2.55
-  const deskLights: Vec3[] = []
-  for (let index = 0; index < deskColumns.length; index += 2) {
-    const pair = deskColumns.slice(index, index + 2)
-    deskLights.push([pair.reduce((sum, x) => sum + x, 0) / pair.length, 2.4, deskRowsZ])
-  }
+  // Two suspended LED bars over the single shared table.
+  const deskLights: Vec3[] = [0.28, 0.72].map((t) => [layout.workerTable.x1 + (layout.workerTable.x2 - layout.workerTable.x1) * t, 2.4, layout.workerTable.z])
   return <group position={[0, H, 0]}>
     {slab.map(([x1, x2, z1, z2]) => <RBox key={`slab${x1},${z1}`} position={[(x1 + x2) / 2, -0.11, (z1 + z2) / 2]} size={[x2 - x1, 0.22, z2 - z1]} radius={0.01} color="#cfc6b5"/>) }
     {slab.map(([x1, x2, z1, z2]) => <Floor key={`floor${x1},${z1}`} position={[(x1 + x2) / 2, 0.005, (z1 + z2) / 2]} size={[x2 - x1, z2 - z1]} map={wood} roughness={0.55}/>) }
-    {layout.workerLoungeRugs.map((rug, index) => <Floor key={`lounge-rug-${index}`} position={[(rug.minX + rug.maxX) / 2, 0.012, (rug.minZ + rug.maxZ) / 2]} size={[rug.maxX - rug.minX, rug.maxZ - rug.minZ]} map={rugMaps[index % rugMaps.length]}/>) }
     {/* Cut-away walls: full at the back and sides, low towards the camera */}
     <Wall from={[minX, minZ]} to={[maxX, minZ]}/>
     <Wall from={[minX, minZ]} to={[minX, maxZ]}/>
@@ -386,9 +441,9 @@ function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }
       const [cx, cz] = cluster.center
       const sofaColor = sofaColors[index % sofaColors.length]
       return <group key={`lounge-cluster-${index}`}>
-        <group position={[cx, 0, cz]} scale={[WORKER_LOUNGE_TABLE_SCALE, 1, WORKER_LOUNGE_TABLE_SCALE]}>
+        {cluster.table !== 'none' && <group position={[cx, 0, cz]} scale={[WORKER_LOUNGE_TABLE_SCALE, 1, WORKER_LOUNGE_TABLE_SCALE]}>
           {cluster.table === 'low' ? <LowTable position={[0, 0, 0]}/> : <CoffeeTable position={[0, 0, 0]}/>}
-        </group>
+        </group>}
         {cluster.sofa && <Sofa position={[cluster.sofa.position[0], 0, cluster.sofa.position[2]]} rotation={cluster.sofa.rotation} color={sofaColor}/>}
         {cluster.seats.map((seat, seatIndex) => {
           const [x, , z] = seat.position
@@ -404,9 +459,11 @@ function WorkerFloor({ night, layout }: { night: boolean; layout: OfficeLayout }
             <RBox position={[0, 0.63, -0.22]} size={[0.42, 0.32, 0.12]} radius={0.06} color={cushionColors[(index + seatIndex) % cushionColors.length]} roughness={0.95}/>
           </group>
         })}
-        <WarmPendant position={[cx, 2.05, cz]} night={night} glow={index < 8}/>
+        {!cluster.nobar && <WarmPendant position={[cx, 2.05, cz]} night={night} glow={index < 8}/>}
       </group>
     })}
+    <NobarCorner nobar={layout.workerNobar} night={night}/>
+    <GardenPlanter garden={layout.workerGarden}/>
     <LoungeLamp position={[layout.workerLamp[0], 0, layout.workerLamp[2]]} night={night}/>
     <Plant position={[layout.workerPlant[0], 0, layout.workerPlant[2]]} size={0.7}/>
     {/* Signs on the back wall: the floor's name (WORKER over RUANG) above the workstations and

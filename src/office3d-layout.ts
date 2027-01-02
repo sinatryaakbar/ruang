@@ -20,7 +20,7 @@ import { officeStateBadge } from './office-state.ts'
 //
 // Lantai 3 sits above that, FLOOR3_HEIGHT up: 'Ruang Worker' on one wood plate — the fixed six
 // workstations at the back left, ten Selesai lounge groups (back, right, front-right and the
-// front-left seating) filled interleaved, with overflow desks and Selesai pages rotating separately.
+// front-left seating), with overflow desks and Selesai pages rotating separately.
 // Positions on lantai 3 have y = FLOOR3_HEIGHT.
 
 export type Vec3 = [number, number, number]
@@ -109,10 +109,11 @@ const MIN_DESK_COLUMNS = 3
  * overflow workers. Larger active crowds page through these slots instead of adding desks. */
 export const WORKER_FREE_DESKS = 6
 export const WORKER_DESK_CAPACITY = WORKER_FREE_DESKS
-/** Selesai lounge groups: ten fixed groups of four (40 seats), including the front-left seating. */
+/** Selesai lounge groups: nine fixed groups of four plus the six-seat Nobar corner (42 seats). */
 const LOUNGE_CLUSTER_SEATS = 4
+const NOBAR_SEATS = 6
 export const WORKER_LOUNGE_CLUSTER_CAPACITY = 10
-export const WORKER_LOUNGE_SEATS_CAPACITY = WORKER_LOUNGE_CLUSTER_CAPACITY * LOUNGE_CLUSTER_SEATS
+export const WORKER_LOUNGE_SEATS_CAPACITY = (WORKER_LOUNGE_CLUSTER_CAPACITY - 1) * LOUNGE_CLUSTER_SEATS + NOBAR_SEATS
 /** Very large crowds page through the bounded lantai-3 seats and desks on this interval. */
 export const WORKER_PAGE_MS = 24_000
 /** Floor-3 lounge tables are scaled down so their full footprint clears the seats. */
@@ -135,8 +136,8 @@ export interface LoungeSeat {
   kind: LoungeSeatKind
 }
 export interface LoungeCluster {
-  /** Small table at the centre of the cluster: a coffee table or a low table. */
-  table: 'coffee' | 'low'
+  /** Small table at the centre of the cluster, or 'none' for the Nobar corner. */
+  table: 'coffee' | 'low' | 'none'
   center: [number, number]
   /** The sofa the cluster's sofa seats sit on (two seats back to back with its cushions). */
   sofa?: { position: Vec3; rotation: number }
@@ -144,12 +145,15 @@ export interface LoungeCluster {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
   /** Seat slots around the table, in fill order. */
   seats: LoungeSeat[]
+  /** True for the Nobar corner, whose seats face the wall television instead of the table. */
+  nobar?: boolean
 }
 interface LoungeSeatSpec { angle: number; radius: number; kind: 'armchair' | 'beanbag' }
 interface LoungeClusterStyle {
-  table: 'coffee' | 'low'
+  table: 'coffee' | 'low' | 'none'
   sofa?: { angle: number; radius: number }
   seats: LoungeSeatSpec[]
+  nobar?: boolean
 }
 /** Five compact group styles that each fit a 2.6 m cell: sofas change side and depth, the
  * beanbag/armchair mix changes, and the seat rings sit off the cardinal axes. */
@@ -178,26 +182,75 @@ const LOUNGE_CLUSTER_STYLES: LoungeClusterStyle[] = [
     { angle: 0.8, radius: 0.94, kind: 'armchair' },
     { angle: -0.8, radius: 0.94, kind: 'armchair' },
   ] },
+  // Back-wall sofa: its backrest sits against the solid back wall.
+  { table: 'coffee', sofa: { angle: Math.PI, radius: 0.97 }, seats: [
+    { angle: 0.75, radius: 0.98, kind: 'beanbag' },
+    { angle: -0.75, radius: 0.98, kind: 'beanbag' },
+  ] },
+  // Right-wall sofa, turned so its backrest sits against the solid right wall.
+  { table: 'coffee', sofa: { angle: Math.PI / 2, radius: 0.97 }, seats: [
+    { angle: -Math.PI / 2 - 0.5162, radius: 1.0123, kind: 'beanbag' },
+    { angle: -Math.PI / 2 + 0.5162, radius: 1.0123, kind: 'beanbag' },
+  ] },
+  // Nobar corner: three pairs of beanbags facing the right-wall television.
+  { table: 'none', nobar: true, seats: [] },
 ]
 /** Lantai 3 layout is anchored to the building's right/back edges, so wider profile crews only
  * add empty floor to the left and never move lantai-3 furniture. All offsets are metres from
  * `building.maxX` (x) and `building.minZ` (z). */
-const WORKER_DESK_COL_OFFSETS_X = [17.7, 15.4, 13.1]
-const WORKER_DESK_ROW_OFFSETS_Z = [1.4, 3.7]
-/** Ten Selesai group slots in interleaved fill order (front right, back, right, front left),
- * so every zone including the front-left seating is used from the first workers. The back row
- * leaves a clear gap between its middle groups for the SELESAI wall sign. */
+export interface WorkerTableSlot {
+  /** Chair spot on lantai 3 (y = FLOOR3_HEIGHT). */
+  position: Vec3
+  /** Way the seated worker faces: inward, across the shared table. */
+  facing: number
+  /** -1 for the north row, +1 for the south row. */
+  side: -1 | 1
+  /** Laptop spot on the table in front of the worker. */
+  laptop: Vec3
+  laptopFacing: number
+}
+export interface WorkerTable {
+  x1: number
+  x2: number
+  z: number
+  depth: number
+  slots: WorkerTableSlot[]
+}
+export interface WorkerGarden {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+}
+export interface WorkerNobar {
+  /** Wall-mounted television (absolute floor-3 coordinates). */
+  tv: Vec3
+  rotation: number
+  /** Index of the Selesai group whose seats face this television. */
+  clusterIndex: number
+  /** Snack/drink console under the television. */
+  snackTable: Vec3
+  /** Floor plant by the viewing corner. */
+  plant: Vec3
+}
+const WORKER_TABLE_HALF_LENGTH = 2.6
+const WORKER_TABLE_DEPTH = 1.15
+const WORKER_SEAT_PITCH = 1.85
+const WORKER_SEAT_ROW_OFFSET = 1.15
+const WORKER_TABLE_CENTER_OFFSET_X = 15.4
+const WORKER_TABLE_CENTER_OFFSET_Z = 2.55
+/** Table order breaks ties among seats with the same viewing priority. */
 const WORKER_LOUNGE_SLOTS: { x: number; z: number; style: number }[] = [
-  { x: 1.65, z: 7.68, style: 3 },
-  { x: 10.62, z: 1.65, style: 2 },
-  { x: 7.5, z: 4.6, style: 2 },
+  { x: 1.35, z: 7.71, style: 7 },
+  { x: 10.62, z: 1.65, style: 5 },
+  { x: 7.5, z: 4.6, style: 1 },
   { x: 17.3, z: 7.55, style: 4 },
-  { x: 7.87, z: 1.65, style: 2 },
+  { x: 7.87, z: 1.65, style: 5 },
   { x: 4.55, z: 4.6, style: 1 },
   { x: 14.2, z: 7.55, style: 0 },
-  { x: 4.18, z: 1.65, style: 2 },
-  { x: 1.65, z: 4.6, style: 2 },
-  { x: 1.43, z: 1.65, style: 2 },
+  { x: 4.18, z: 1.65, style: 5 },
+  { x: 1.65, z: 4.6, style: 6 },
+  { x: 1.43, z: 1.65, style: 5 },
 ]
 /** Lantai 3 wall signs: the floor name is drawn 'WORKER' with 'RUANG' beneath, and 'SELESAI'
  * above the lounge. Both hang on the back wall, the wall the default camera reads head-on. */
@@ -241,18 +294,22 @@ export interface OfficeLayout {
   /** Lantai 3 'Ruang Worker': the plate for overflow desks and the completed children's lounge.
    * Always exactly the building footprint; it never grows with child counts. */
   workerFloor: { minX: number; maxX: number; minZ: number; maxZ: number }
-  /** The six furnished workstations on lantai 3 (y = FLOOR3_HEIGHT), a fixed 3 x 2 block. */
+  /** The six stools at the shared lantai-3 table (y = FLOOR3_HEIGHT), three per side. */
   workerDesks: Vec3[]
+  /** One long shared table with six opposing laptop places, glass divider and planters. */
+  workerTable: WorkerTable
+  /** Low garden in the blue gap left of the stairs, clear of every walk lane. */
+  workerGarden: WorkerGarden
+  /** Nobar viewing corner: wall TV, snacks, plant and the group seated facing it. */
+  workerNobar: WorkerNobar
   /** Overflow chairs for active children past the free profile desks, one entry per overflow
    * worker in seat order; beyond six they page through the same six slots. */
   workerWorkSpots: Vec3[]
   /** Selesai lounge seats on lantai 3, one per completed child, in seat order; seats outside the
    * current page are flagged `hidden`. */
   workerLoungeSeats: Placement[]
-  /** Furnished Selesai lounge groups on lantai 3: ten fixed groups of four. */
+  /** Furnished Selesai lounge groups on lantai 3: nine fixed groups of four and the six-seat Nobar corner. */
   workerLoungeClusters: LoungeCluster[]
-  /** Fitted local rugs: back row, right row, front-right and front-left groups. */
-  workerLoungeRugs: { minX: number; maxX: number; minZ: number; maxZ: number }[]
   /** Reading-nook floor lamp and plant (y = FLOOR3_HEIGHT). */
   workerLamp: Vec3
   workerPlant: Vec3
@@ -290,14 +347,33 @@ function stallSpot(stall: Vec3, x: number, z: number, facing: number, seated = f
   return spot(stall[0] + x * cos + z * sin, stall[2] - x * sin + z * cos, facing + STALL_ROTATION, seated)
 }
 
-/** The six workstation slots on lantai 3: a fixed 3 columns x 2 rows block at the back left,
- * anchored to the building's right edge and back wall. */
-function workerDeskSlots(building: OfficeLayout['building']): Vec3[] {
-  const columns = WORKER_DESK_COL_OFFSETS_X.map((offset) => building.maxX - offset)
-  const rows = WORKER_DESK_ROW_OFFSETS_Z.map((offset) => building.minZ + offset)
-  const slots: Vec3[] = []
-  for (const x of columns) for (const z of rows) slots.push([x, FLOOR3_HEIGHT, z])
-  return slots
+/** One long shared table on lantai 3's back left: two opposing rows of three chairs, each with
+ * its laptop facing the seated worker. Column-major order fills both sides evenly. */
+function workerTableSlots(building: OfficeLayout['building']): WorkerTable {
+  const centerX = building.maxX - WORKER_TABLE_CENTER_OFFSET_X
+  const centerZ = building.minZ + WORKER_TABLE_CENTER_OFFSET_Z
+  const slots: WorkerTableSlot[] = []
+  for (const offset of [-WORKER_SEAT_PITCH, 0, WORKER_SEAT_PITCH]) {
+    const x = centerX + offset
+    for (const side of [-1, 1] as const) {
+      const z = centerZ + side * WORKER_SEAT_ROW_OFFSET
+      const facing = side < 0 ? 0 : Math.PI
+      slots.push({
+        position: [x, FLOOR3_HEIGHT, z],
+        facing,
+        side,
+        laptop: [x, FLOOR3_HEIGHT + 0.79, centerZ + side * 0.33],
+        laptopFacing: facing,
+      })
+    }
+  }
+  return {
+    x1: centerX - WORKER_TABLE_HALF_LENGTH,
+    x2: centerX + WORKER_TABLE_HALF_LENGTH,
+    z: centerZ,
+    depth: WORKER_TABLE_DEPTH,
+    slots,
+  }
 }
 
 /** How many pages the bounded lantai-3 desks and seats each need for the given counts. */
@@ -314,7 +390,7 @@ function workerLoungeClusterAtSlot(slot: { x: number; z: number; style: number }
   const center: [number, number] = [building.maxX - slot.x, building.minZ + slot.z]
   const style = LOUNGE_CLUSTER_STYLES[slot.style % LOUNGE_CLUSTER_STYLES.length]
   const [cx, cz] = center
-  const boxes: Box[] = [{
+  const boxes: Box[] = style.table === 'none' ? [] : [{
     minX: cx - 0.65 * WORKER_LOUNGE_TABLE_SCALE,
     maxX: cx + 0.65 * WORKER_LOUNGE_TABLE_SCALE,
     minZ: cz - (style.table === 'low' ? 0.4 : 0.35) * WORKER_LOUNGE_TABLE_SCALE,
@@ -322,6 +398,21 @@ function workerLoungeClusterAtSlot(slot: { x: number; z: number; style: number }
   }]
   const seats: LoungeSeat[] = []
   let sofa: LoungeCluster['sofa']
+  if (style.nobar) {
+    // Stagger the middle pair while keeping a central aisle aligned with the screen.
+    const tvX = building.maxX - 0.14
+    const tvZ = cz + 0.14
+    for (const row of [0, 1, 2]) {
+      const x = cx + 0.1 - row * 0.91
+      const shift = row === 1 ? 0.16 : -0.16
+      for (const side of [-0.88, 0.88]) {
+        const z = cz + shift + side
+        const facing = Math.atan2(tvX - x, tvZ - z)
+        seats.push({ position: [x, FLOOR3_HEIGHT, z], facing, kind: 'beanbag' })
+        boxes.push(rotatedBox(x, z, 0.42, 0.42, 0))
+      }
+    }
+  }
   if (style.sofa) {
     const [sx, sz] = polarPoint(cx, cz, style.sofa.angle, style.sofa.radius)
     const rotation = normalizeAngle(style.sofa.angle + Math.PI)
@@ -345,26 +436,33 @@ function workerLoungeClusterAtSlot(slot: { x: number; z: number; style: number }
     table: style.table,
     center,
     ...(sofa ? { sofa } : {}),
+    ...(style.nobar ? { nobar: true } : {}),
     bounds: unionBoxes(boxes),
     seats,
   }
 }
 
-/** The ten fixed lounge groups are always furnished, so every zone keeps its seats. */
-function workerLoungeClusterCount(): number {
-  return WORKER_LOUNGE_CLUSTER_CAPACITY
+/** Use the starting view, not live orbit controls: panning must never reseat workers. */
+function loungeSeatOrder(clusters: LoungeCluster[], camera: OfficeLayout['camera']): LoungeSeat[] {
+  const x = camera.target[0] + camera.offset[0]
+  const z = camera.target[2] + camera.offset[2]
+  const facesCamera = ({ position, facing }: LoungeSeat) =>
+    (x - position[0]) * Math.sin(facing) + (z - position[2]) * Math.cos(facing) > 0
+  const order = clusters.filter(group => group.nobar).flatMap(group => group.seats)
+  const tables = clusters.filter(group => !group.nobar)
+  for (const front of [true, false]) {
+    // Give each table a turn within the same priority before filling its next seat.
+    const groups = tables.map(group => group.seats.filter(seat => facesCamera(seat) === front))
+    for (let i = 0; i < LOUNGE_CLUSTER_SEATS; i++) {
+      for (const seats of groups) if (seats[i]) order.push(seats[i])
+    }
+  }
+  return order
 }
 
-/** The n-th Selesai lounge seat on lantai 3: seats interleave round-robin across all ten groups
- * (so front-left, right and back fill together), and very large crowds page through the bounded
- * groups in cohorts of WORKER_LOUNGE_SEATS_CAPACITY. */
-function workerLoungeSeatAt(index: number, page: number, building: OfficeLayout['building']): Placement {
-  const clusterCount = workerLoungeClusterCount()
-  const pageOf = Math.floor(index / WORKER_LOUNGE_SEATS_CAPACITY)
-  const hidden = pageOf !== page
-  const clusterIndex = index % clusterCount
-  const slot = Math.floor(index / clusterCount) % LOUNGE_CLUSTER_SEATS
-  const { position, facing } = workerLoungeClusterAtSlot(WORKER_LOUNGE_SLOTS[clusterIndex], building).seats[slot]
+function workerLoungeSeatAt(index: number, page: number, order: LoungeSeat[]): Placement {
+  const { position, facing } = order[index % order.length]
+  const hidden = Math.floor(index / order.length) !== page
   return { position, facing, seated: true, ...(hidden ? { hidden: true } : {}) }
 }
 
@@ -495,9 +593,16 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
   const building = { minX, maxX: 9.5, minZ: -5.2, maxZ: 4.2 }
   // Lantai 3 plate is exactly the building footprint: never wider or deeper, whatever the counts.
   const workerFloor = { ...building }
-  const deskSlots = workerDeskSlots(building)
+  const workerTable = workerTableSlots(building)
+  const deskSlots = workerTable.slots
+  const workerGarden: WorkerGarden = {
+    minX: building.maxX - 12.2,
+    maxX: building.maxX - 8.3,
+    minZ: building.minZ + 8.45,
+    maxZ: building.minZ + 9.05,
+  }
   // Active children hot-desk the profile desks their profiles leave free; only those left over
-  // work at the six lantai-3 workstations, paging through them when the overflow is larger.
+  // work at the six lantai-3 table places, paging through them when the overflow is larger.
   const assignments = childDeskSeats.length === extraWorkSlots ? childDeskSeats : assignChildDesks(deskCount, extraWorkSlots, occupiedDeskSeats, childDeskSeats)
   const childDesks: Vec3[] = []
   const childWorkSpots: Vec3[] = []
@@ -508,44 +613,33 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
       childDesks.push([x, 0, z])
       childWorkSpots.push([x, 0, z - 0.75])
     } else {
-      const [x, , z] = deskSlots[overflowCount % WORKER_DESK_CAPACITY]
+      const { position: [x, , z] } = deskSlots[overflowCount % WORKER_DESK_CAPACITY]
       overflowCount += 1
       childDesks.push([x, FLOOR3_HEIGHT, z])
-      childWorkSpots.push([x, FLOOR3_HEIGHT, z - 0.75])
+      childWorkSpots.push([x, FLOOR3_HEIGHT, z])
     }
   }
   const deskPages = workerDeskPageCount(overflowCount)
   const deskPage = ((Math.floor(workerDeskPage) % deskPages) + deskPages) % deskPages
   const loungePages = workerLoungePageCount(completedSlots)
   const loungePage = ((Math.floor(workerLoungePage) % loungePages) + loungePages) % loungePages
-  const workerDesks: Vec3[] = deskSlots
-  const workerWorkSpots: Vec3[] = Array.from({ length: overflowCount }, (_, index) => {
-    const [x, , z] = deskSlots[index % WORKER_DESK_CAPACITY]
-    return [x, FLOOR3_HEIGHT, z - 0.75]
-  })
-  const workerLoungeClusters: LoungeCluster[] = Array.from({ length: workerLoungeClusterCount() }, (_, index) => workerLoungeClusterAtSlot(WORKER_LOUNGE_SLOTS[index], building))
-  const workerLoungeSeats: Placement[] = Array.from({ length: completedSlots }, (_, index) => workerLoungeSeatAt(index, loungePage, building))
-  const rugInset = 0.2
-  const padRug = (clusters: LoungeCluster[]) => {
-    const bounds = unionBoxes(clusters.map((cluster) => cluster.bounds))
-    return {
-      minX: Math.max(workerFloor.minX + rugInset, bounds.minX - 0.15),
-      maxX: Math.min(workerFloor.maxX - rugInset, bounds.maxX + 0.15),
-      minZ: Math.max(workerFloor.minZ + rugInset, bounds.minZ - 0.15),
-      maxZ: Math.min(workerFloor.maxZ - rugInset, bounds.maxZ + 0.15),
-    }
-  }
+  const workerDesks: Vec3[] = deskSlots.map((slot) => slot.position)
+  const workerWorkSpots: Vec3[] = Array.from({ length: overflowCount }, (_, index) => deskSlots[index % WORKER_DESK_CAPACITY].position)
+  const workerLoungeClusters = WORKER_LOUNGE_SLOTS.map(slot => workerLoungeClusterAtSlot(slot, building))
   const backRow = workerLoungeClusters.filter(({ center: [, z] }) => z < -2)
-  const rightRow = workerLoungeClusters.filter(({ center: [x, z] }) => x > 0 && z >= -2 && z <= 1)
-  const frontRight = workerLoungeClusters.filter(({ center: [x, z] }) => x > 0 && z > 1)
-  const frontLeft = workerLoungeClusters.filter(({ center: [x, z] }) => x < 0 && z > -2)
-  const workerLoungeRugs = [padRug(backRow), padRug(rightRow), padRug(frontRight), padRug(frontLeft)]
-  // Keep a small gap between the rugs of adjacent zones.
-  workerLoungeRugs[1].minZ = Math.max(workerLoungeRugs[1].minZ, workerLoungeRugs[0].maxZ + 0.05)
-  workerLoungeRugs[2].minZ = Math.max(workerLoungeRugs[2].minZ, workerLoungeRugs[1].maxZ + 0.05)
   const workerLamp: Vec3 = [building.maxX - 11.7, FLOOR3_HEIGHT, building.minZ + 6.6]
-  const workerPlant: Vec3 = [building.maxX - 11.65, FLOOR3_HEIGHT, building.minZ + 8.75]
-  const deskCenterX = (building.maxX - WORKER_DESK_COL_OFFSETS_X[0] + building.maxX - WORKER_DESK_COL_OFFSETS_X[2]) / 2
+  const workerPlant: Vec3 = [building.maxX - 11.5, FLOOR3_HEIGHT, building.minZ + 8.05]
+  const deskCenterX = (workerTable.x1 + workerTable.x2) / 2
+  const nobarSlotIndex = WORKER_LOUNGE_SLOTS.findIndex((slot) => LOUNGE_CLUSTER_STYLES[slot.style % LOUNGE_CLUSTER_STYLES.length].nobar)
+  const nobarCenter = [building.maxX - WORKER_LOUNGE_SLOTS[nobarSlotIndex].x, building.minZ + WORKER_LOUNGE_SLOTS[nobarSlotIndex].z]
+  const nobarTvZ = nobarCenter[1] + 0.14
+  const workerNobar: WorkerNobar = {
+    tv: [building.maxX - 0.14, FLOOR3_HEIGHT + 1.55, nobarTvZ],
+    rotation: -Math.PI / 2,
+    clusterIndex: nobarSlotIndex,
+    snackTable: [building.maxX - 0.5, FLOOR3_HEIGHT, nobarTvZ],
+    plant: [building.maxX - 0.45, FLOOR3_HEIGHT, building.minZ + 8.95],
+  }
   // SELESAI hangs on the back wall over the widest gap between the back-row groups, clear of seats.
   const sortedBack = [...backRow].sort((a, b) => a.center[0] - b.center[0])
   let signGap = { left: sortedBack[0].bounds.maxX, right: sortedBack[1].bounds.minX }
@@ -567,13 +661,19 @@ export function createLayout(agentCount: number, childCount = 0, completedCount 
   // desk assignments never move it.
   const sceneMaxX = Math.max(GAME_ROOM.maxX, BASE_SCENE_MAX_X)
   const scale = (sceneMaxX - sceneMinX) / BASE_SCENE_WIDTH
+  const camera: OfficeLayout['camera'] = {
+    target: [(sceneMinX + sceneMaxX) / 2 - 0.15, 0.6, 0.2],
+    offset: CAMERA_OFFSET_BASE.map(value => value * scale) as Vec3,
+  }
+  const seatOrder = loungeSeatOrder(workerLoungeClusters, camera)
+  const workerLoungeSeats = Array.from({ length: completedSlots }, (_, index) => workerLoungeSeatAt(index, loungePage, seatOrder))
   return {
-    deskCount, building, desks, childDesks, childWorkSpots, workerFloor, workerDesks, workerWorkSpots, workerLoungeSeats, workerLoungeClusters, workerLoungeRugs,
+    deskCount, building, desks, childDesks, childWorkSpots, workerFloor, workerDesks, workerTable, workerGarden, workerNobar, workerWorkSpots, workerLoungeSeats, workerLoungeClusters,
     workerLamp, workerPlant, workerSigns, workerDeskPage: deskPage, workerDeskPages: deskPages, workerLoungePage: loungePage, workerLoungePages: loungePages,
     beds, baksoCart, kopiBike,
     sideLaneX: -10.15 + shift,
     gangCenterX: -11.4 + shift,
-    camera: { target: [(sceneMinX + sceneMaxX) / 2 - 0.15, 0.6, 0.2], offset: CAMERA_OFFSET_BASE.map((value) => value * scale) as Vec3 },
+    camera,
     // Panning reaches the whole building footprint, without moving the profile view.
     pan: { minX: Math.min(sceneMinX - 0.3, workerFloor.minX - 0.4), maxX: Math.max(17, workerFloor.maxX + 0.4), minZ: Math.min(-7, workerFloor.minZ - 0.4), maxZ: 11 },
     idleStops: idleStops(building, baksoCart, kopiBike, beds),
@@ -629,17 +729,16 @@ export function placementFor(station: OfficeStation, layout: OfficeLayout = DEFA
       let overflowIndex = 0
       for (let index = 0; index < seat; index += 1) if (layout.childWorkSpots[index]?.[1] === FLOOR3_HEIGHT) overflowIndex += 1
       const hidden = Math.floor(overflowIndex / WORKER_DESK_CAPACITY) !== layout.workerDeskPage
-      return { position: [spot[0], spot[1], spot[2]], facing: 0, seated: station.state === 'Working', ...(hidden ? { hidden: true } : {}) }
+      const facing = layout.workerTable.slots.find((slot) => slot.position[0] === spot[0] && slot.position[2] === spot[2])?.facing ?? 0
+      return { position: [spot[0], spot[1], spot[2]], facing, seated: station.state === 'Working', ...(hidden ? { hidden: true } : {}) }
     }
-    const [x, , z] = layout.workerDesks[seat % WORKER_DESK_CAPACITY]
+    const slot = layout.workerTable.slots[seat % WORKER_DESK_CAPACITY]
     const hidden = Math.floor(seat / WORKER_DESK_CAPACITY) !== layout.workerDeskPage
-    return { position: [x, FLOOR3_HEIGHT, z - 0.75], facing: 0, seated: station.state === 'Working', ...(hidden ? { hidden: true } : {}) }
+    return { position: slot.position, facing: slot.facing, seated: station.state === 'Working', ...(hidden ? { hidden: true } : {}) }
   }
   if (station.room === 'Selesai') {
-    const placed = layout.workerLoungeSeats[seat]
-    if (placed) return { ...placed, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
-    const fallback = workerLoungeSeatAt(seat, layout.workerLoungePage, layout.building)
-    return { ...fallback, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
+    const placed = layout.workerLoungeSeats[seat] ?? workerLoungeSeatAt(seat, layout.workerLoungePage, loungeSeatOrder(layout.workerLoungeClusters, layout.camera))
+    return { ...placed, label: station.privacy === 'locked' ? undefined : (station.completionStatus ?? 'Completed') }
   }
   if (station.room === 'Lounge') {
     const [x, y, z] = LOUNGE_SEATS[seat % LOUNGE_SEATS.length]
@@ -648,6 +747,19 @@ export function placementFor(station: OfficeStation, layout: OfficeLayout = DEFA
   if (station.roomPosition === 'meeting-area') return meetingSeat(meetingIndex, layout)
   const [x, y, z] = layout.desks[seat % layout.desks.length]
   return { position: [x, y, z - 0.75], facing: 0, seated: station.state === 'Working' || station.state === 'Reviewing' }
+}
+
+/** Shared-table laptop indexes that belong to a visible active worker on the current page. */
+export function visibleWorkerDeskSlots(stations: OfficeStation[], layout: OfficeLayout): number[] {
+  const active = new Set<number>()
+  for (const station of stations) {
+    if (station.stationType !== 'child' || station.room !== 'Workspace') continue
+    const placed = placementFor(station, layout)
+    if (placed.hidden || floorOf(placed.position) !== 3) continue
+    const index = layout.workerTable.slots.findIndex((slot) => slot.position[0] === placed.position[0] && slot.position[2] === placed.position[2])
+    if (index >= 0) active.add(index)
+  }
+  return [...active].sort((a, b) => a - b)
 }
 
 const inGameRoom = ([x, z]: [number, number]) => x > GAME_ROOM.minX && x < GAME_ROOM.maxX && z > GAME_ROOM.minZ && z < GAME_ROOM.maxZ
@@ -711,7 +823,14 @@ function upperRoute(from: [number, number], to: [number, number], layout: Office
  * the front lane and the stair landing, so agents do not cut across the floor between areas. */
 function workerRoute(from: [number, number], to: [number, number], layout: OfficeLayout): [number, number][] {
   const nearest = (values: number[], value: number) => values.reduce((best, item) => (Math.abs(item - value) < Math.abs(best - value) ? item : best), values[0])
+  const nobar = layout.workerLoungeClusters[layout.workerNobar.clusterIndex]
+  const aisle = nobar.center[1]
+  const inNobar = ([x, z]: [number, number]) => x >= WORKER_LANDING_X && z >= nobar.bounds.minZ
+  if (inNobar(from) && inNobar(to)) return [from, [from[0], aisle], [to[0], aisle], to]
   const hub = ([x, z]: [number, number]): [number, number][] => {
+    if (x >= nobar.bounds.minX && z >= nobar.bounds.minZ) {
+      return [[x, aisle], [WORKER_LANDING_X, aisle], [WORKER_LANDING_X, WORKER_FRONT_LANE_Z], [WORKER_SPINE_X, WORKER_FRONT_LANE_Z], [WORKER_SPINE_X, WORKER_DESK_AISLE_Z]]
+    }
     if (z > 0.9) return [[x, WORKER_FRONT_LANE_Z], [WORKER_SPINE_X, WORKER_FRONT_LANE_Z], [WORKER_SPINE_X, WORKER_DESK_AISLE_Z]]
     if (x < -2.3) {
       const gapX = nearest(WORKER_DESK_GAPS_X, x)
@@ -720,7 +839,6 @@ function workerRoute(from: [number, number], to: [number, number], layout: Offic
     const gapX = nearest(WORKER_GAP_XS, x)
     return [[gapX, z], [gapX, WORKER_DESK_AISLE_Z], [WORKER_SPINE_X, WORKER_DESK_AISLE_Z]]
   }
-  void layout
   return [from, ...hub(from), ...hub(to).reverse(), to]
 }
 

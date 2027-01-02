@@ -3,9 +3,9 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { agentLook } from '../agents.ts'
-import { clampTarget, controlsKey, createLayout, assignChildDesks, floorElevation, floorOf, GAME_ROOM, idlePlan, occupiedProfileDesks, placementFor, stationBadge, walkPath3, workerDeskPageCount, workerLoungePageCount, WORKER_PAGE_MS, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
+import { clampTarget, controlsKey, createLayout, assignChildDesks, floorElevation, floorOf, GAME_ROOM, idlePlan, occupiedProfileDesks, placementFor, stationBadge, visibleWorkerDeskSlots, walkPath3, workerDeskPageCount, workerLoungePageCount, WORKER_PAGE_MS, type Floor, type OfficeLayout, type Placement, type Vec3 } from '../office3d-layout.ts'
 import { Environment } from '../scene3d/environment.tsx'
-import { RBox, WorkDesk } from '../scene3d/props.tsx'
+import { RBox, SharedWorkTable, WorkDesk } from '../scene3d/props.tsx'
 import type { OfficeStation } from '../types.ts'
 
 // 3D view of the same Office snapshot the 2D view renders. Positions come from each station's
@@ -345,16 +345,10 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
   const deskPage = deskPages > 1 ? Math.floor(now / WORKER_PAGE_MS) % deskPages : 0
   const loungePage = loungePages > 1 ? Math.floor(now / WORKER_PAGE_MS) % loungePages : 0
   const layout = useMemo(() => createLayout(profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats, deskPage, loungePage), [profileStations.length, childWorkstations.length, completedChildren.length, occupiedDeskSeats, childDeskSeats, deskPage, loungePage])
-  // A working child lights the profile desk it hot-desks, and on lantai 3 the overflow desk it uses
-  // only while that worker is on the current desk page.
+  // A working child lights the profile desk it hot-desks, and on lantai 3 only the shared-table
+  // laptop of a visible worker on the current desk page.
   const childDeskKeys = new Set(layout.childDesks.filter(([, y]) => y === 0).map(([x, , z]) => `${x},${z}`))
-  const activeWorkerDesks = new Set<number>()
-  for (const station of childWorkstations) {
-    const placed = placementFor(station, layout)
-    if (placed.hidden || floorOf(placed.position) !== 3) continue
-    const index = layout.workerWorkSpots.findIndex(([x, , z]) => x === placed.position[0] && z === placed.position[2])
-    if (index >= 0) activeWorkerDesks.add(index)
-  }
+  const activeWorkerDesks = visibleWorkerDeskSlots(childWorkstations, layout)
   // Idle agents wander between the lounge, the game room, the pantry, the street food and
   // lantai 2 (decorative only), spread so no two share a spot. With sleep mode on, every idle
   // agent goes to bed upstairs instead.
@@ -376,7 +370,7 @@ export default function Office3D({ stations, onSelect }: { stations: OfficeStati
     <Lighting theme={theme}/>
     <Environment night={theme === 'dark'} layout={layout} floor={floor}/>
     {floor === 1 && layout.desks.map((position, index) => <WorkDesk key={index} position={position} active={occupiedSeats.has(index + 1) || childDeskKeys.has(`${position[0]},${position[2]}`)} withChair/>)}
-    {floor === 3 && layout.workerDesks.map((position, index) => <WorkDesk key={`worker-desk-${index}`} position={position} active={activeWorkerDesks.has(index)} withChair/>)}
+    {floor === 3 && <SharedWorkTable table={layout.workerTable} active={activeWorkerDesks}/>}
     {stations.map((station) => <Character key={station.id} station={station} placement={placement(station)} layout={layout} floor={floor} onSelect={onSelect} anchor={register(anchors, `agent-${station.id}`)}/>)}
     <LabelProjector anchors={anchors} labels={labels}/>
     <Controls key={controlsKey(layout)} ref={view} panMode={panMode} keyTarget={keyTarget} layout={layout} elevation={floorElevation(floor)}/>

@@ -2,7 +2,7 @@ import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import type { Vec3 } from '../office3d-layout.ts'
+import { FLOOR3_HEIGHT, type Vec3, type WorkerTable } from '../office3d-layout.ts'
 import { arcadeScreen, merahPutih, screenTexture, signTexture } from './textures.ts'
 
 // Low-poly props built from primitives. Rounded edges and PBR materials keep them from
@@ -73,6 +73,47 @@ export function WorkDesk({ position, active, withChair = true }: { position: Vec
     <Cyl position={[-0.65, 0.84, -0.1]} radius={0.05} height={0.12} color="#f4efe6"/>
     <Cyl position={[-0.65, 0.901, -0.1]} radius={0.043} height={0.005} color="#3b2415"/>
     {withChair && <OfficeChair position={[0, 0, -0.78]}/>}
+  </Group>
+}
+
+/** Laptop facing its user (screen towards local -z), lit only while its owner is working. */
+function Laptop({ position, rotation, active }: { position: Vec3; rotation: number; active: boolean }) {
+  const screen = useMemo(() => screenTexture(active), [active])
+  return <group position={position} rotation={[0, rotation, 0]}>
+    <RBox position={[0, 0.012, 0]} size={[0.34, 0.024, 0.24]} radius={0.008} color="#2b3035" roughness={0.4}/>
+    <RBox position={[0, 0.125, 0.105]} size={[0.34, 0.23, 0.014]} radius={0.006} color="#1c2024" roughness={0.35}/>
+    <mesh position={[0, 0.125, 0.096]} rotation={[0, Math.PI, 0]}>
+      <planeGeometry args={[0.3, 0.19]}/>
+      <meshStandardMaterial map={screen} emissive={active ? '#ffffff' : '#000000'} emissiveMap={screen} emissiveIntensity={active ? 0.85 : 0} roughness={0.35}/>
+    </mesh>
+  </group>
+}
+
+/** Lantai 3's shared table: one long top with six opposing chairs, a laptop facing each seat, and
+ * a low transparent glass divider with planters down the middle. Never enclosed by walls. */
+export function SharedWorkTable({ table, active }: { table: WorkerTable; active: number[] }) {
+  const length = table.x2 - table.x1
+  const centerX = (table.x1 + table.x2) / 2
+  const topY = 0.74 + 0.035
+  return <Group position={[0, FLOOR3_HEIGHT, 0]}>
+    <RBox position={[centerX, 0.74, table.z]} size={[length, 0.07, table.depth]} radius={0.03} color="#d9c3a0" roughness={0.55}/>
+    {[table.x1 + 0.32, centerX, table.x2 - 0.32].map((x) => <RBox key={x} position={[x, 0.35, table.z]} size={[0.1, 0.7, table.depth * 0.72]} radius={0.02} color="#2a2f33"/>)}
+    <RBox position={[centerX, 0.12, table.z]} size={[length - 0.5, 0.06, 0.12]} radius={0.02} color="#2a2f33"/>
+    {table.slots.map((slot, index) => <group key={index}>
+      <OfficeChair position={[slot.position[0], 0, slot.position[2]]} rotation={slot.facing} color={index % 2 === 0 ? '#2f3a44' : '#3a4650'}/>
+      <Laptop position={[slot.laptop[0], slot.laptop[1] - FLOOR3_HEIGHT, slot.laptop[2]]} rotation={slot.laptopFacing} active={active.includes(index)}/>
+    </group>)}
+    {/* Transparent half-height glass divider with a timber rail and low planters. */}
+    <RBox position={[centerX, topY + 0.025, table.z]} size={[length - 0.9, 0.05, 0.07]} radius={0.015} color="#6b4a32"/>
+    <RBox position={[centerX, topY + 0.25, table.z]} size={[length - 0.9, 0.45, 0.03]} radius={0.01} color="#cfe8ee" opacity={0.28} roughness={0.05} shadow={false}/>
+    <RBox position={[centerX, topY + 0.48, table.z]} size={[length - 0.86, 0.035, 0.05]} radius={0.01} color="#b9c0c4" metalness={0.4}/>
+    {[-1.5, 0, 1.5].map((offset, planter) => <group key={planter} position={[centerX + offset, topY + 0.01, table.z]}>
+      <RBox position={[0, 0.06, 0]} size={[0.62, 0.12, 0.2]} radius={0.03} color="#8a5a3a" roughness={0.8}/>
+      {[-0.18, 0, 0.18].map((dx, leaf) => <mesh key={leaf} position={[dx, 0.2 + (leaf % 2) * 0.04, 0]} castShadow>
+        <icosahedronGeometry args={[0.105, 0]}/>
+        <meshStandardMaterial color={leaf === 1 ? '#5e9a52' : '#4f8a4a'} roughness={0.85} flatShading/>
+      </mesh>)}
+    </group>)}
   </Group>
 }
 
